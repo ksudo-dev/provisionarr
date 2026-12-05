@@ -120,11 +120,12 @@ function sonarrValidationServer() {
   return {server,calls};
 }
 
-function embyRecommendationServer() {
+function embyRecommendationServer(extraShared = []) {
   const calls=[];
   const sharedLibrary=[
     {Id:'shared-movie',Type:'Movie',Name:'Shared Library Movie',ProviderIds:{Tmdb:'701'},ProductionYear:2024,CommunityRating:8.2,DateCreated:'2025-01-02T00:00:00Z'},
-    {Id:'shared-series',Type:'Series',Name:'Shared Library Show',ProviderIds:{Tvdb:'702'},ProductionYear:2023,CommunityRating:8.7,DateCreated:'2025-01-03T00:00:00Z'}
+    {Id:'shared-series',Type:'Series',Name:'Shared Library Show',ProviderIds:{Tvdb:'702'},ProductionYear:2023,CommunityRating:8.7,DateCreated:'2025-01-03T00:00:00Z'},
+    ...extraShared
   ];
   const byUser={
     'emby-a':{
@@ -341,6 +342,72 @@ test('linked Emby recommendations remain private, typed, deduplicated, unowned, 
   assert.equal(unlinked.personalized,false);
   assert.equal(emby.calls.some(path=>path.includes('/Users/emby-b/Items'))&&emby.calls.some(path=>path.includes('/Users/emby-a/Items')),true);
   assert.equal(emby.calls.some(path=>path.includes('/Users/undefined/')),false);
+});
+
+test('unlinked users exclude the paginated shared Emby library from every movie rail and generic TV', async t => {
+  const ownedIds = [1001, 1015, 1030, 1045];
+  const candidates = Array.from({length: 65}, (_, index) => ({id: index + 1, tmdbId: 1000 + index, title: `Catalog Movie ${index}`, year: 2024, isTrending: true, isPopular: true, popularity: 100 - index}));
+  candidates.push({id: 80, tmdbId: 2000, imdbId: 'tt1234567', title: 'Localized Movie', year: 2024, isTrending: true});
+  const radarr = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(req.url.startsWith('/api/v3/importlist/movie?') ? candidates : []));
+  });
+  const inventory = ownedIds.map((id, index) => ({Id: `owned-${index}`, Type: 'Movie', Name: `Owned localized ${index}`, ProviderIds: {tmdb: String(id)}}));
+  inventory.push({Id: 'owned-imdb', Type: 'Movie', Name: 'Different Original Title', ProviderIds: {Imdb: 'tt1234567'}}, {Id: 'owned-tv', Type: 'Series', Name: 'Emby localized show', ProviderIds: {Tmdb: '600', Tvdb: '200'}});
+  const embyCalls = [];
+  const emby = http.createServer((req, res) => {
+    embyCalls.push(req.url);
+    const target = new URL(req.url, 'http://fixture');
+    if (target.pathname !== '/Items') { res.statusCode = 404; return res.end('{}'); }
+    const start = Number(target.searchParams.get('StartIndex'));
+    assert.equal(target.searchParams.get('Limit'), '250');
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({Items: inventory.slice(start, start + 2), TotalRecordCount: inventory.length}));
+  });
+  const tvmaze = tvmazeFixtureServer(), sonarr = sonarrValidationServer();
+  const [radarrPort, embyPort, tvmazePort, sonarrPort] = await Promise.all([listen(radarr), listen(emby), listen(tvmaze.server), listen(sonarr.server)]);
+  t.after(() => {radarr.close(); emby.close(); tvmaze.server.close(); sonarr.server.close();});
+  const fixture = await startProvisionarr(t, {RADARR_URL: `http://${LOOPBACK_HOST}:${radarrPort}`, SONARR_URL: `http://${LOOPBACK_HOST}:${sonarrPort}`, PROVISIONARR_EMBY_URL: `http://${LOOPBACK_HOST}:${embyPort}`, PROVISIONARR_EMBY_API_KEY: 'fixture-key', PROVISIONARR_TVMAZE_ENABLED: 'true', PROVISIONARR_TVMAZE_FIXTURE_MODE: 'true', PROVISIONARR_TVMAZE_FIXTURE_URL: `http://${LOOPBACK_HOST}:${tvmazePort}/shows`});
+  const payload = await (await fetch(`${fixture.base}/api/discover`, {headers: {cookie: fixture.cookie}})).json();
+  assert.equal(payload.personalized, false);
+  for (const [name, rail] of Object.entries(payload.movies.rails)) {
+    assert.ok(rail.length > 0, `${name} must contain candidates for this regression`);
+    assert.ok(rail.every(item => !ownedIds.includes(item.tmdbId) && item.tmdbId !== 2000), name);
+  }
+  assert.deepEqual(payload.tv.rails.catalog, []);
+  assert.deepEqual(embyCalls.map(value => new URL(value, 'http://fixture').searchParams.get('StartIndex')), ['0', '2', '4']);
+  assert.ok(embyCalls.every(value => !value.includes('/Users/')));
+});
+
+test('a private recommendation already in the shared Emby library is excluded', async t => {
+  const radarr = radarrCatalogServer(), emby = embyRecommendationServer([{Id: 'shared-personal', Type: 'Movie', Name: 'A different library title', ProviderIds: {Tmdb: '201'}}]);
+  const [radarrPort, embyPort] = await Promise.all([listen(radarr), listen(emby.server)]);
+  t.after(() => {radarr.close(); emby.server.close();});
+  const users = [{id: 'a', username: 'user', role: 'user', ...passwordRecord('fixture-password-123'), preferences: {embyUserId: 'emby-a'}}];
+  const fixture = await startProvisionarr(t, {RADARR_URL: `http://${LOOPBACK_HOST}:${radarrPort}`, PROVISIONARR_EMBY_URL: `http://${LOOPBACK_HOST}:${embyPort}`, PROVISIONARR_EMBY_API_KEY: 'fixture-key'}, users);
+  const payload = await (await fetch(`${fixture.base}/api/discover`, {headers: {cookie: fixture.cookie}})).json();
+  assert.equal(payload.personalized, true);
+  assert.ok(Object.values(payload.movies.rails).flat().every(item => item.tmdbId !== '201'));
+});
+
+test('configured unavailable or incomplete Emby inventory blocks Discover rather than showing owned candidates', async t => {
+  for (const mode of ['down', 'truncated', 'repeated']) {
+    const radarr = radarrCatalogServer();
+    const emby = http.createServer((req, res) => {
+      res.setHeader('content-type', 'application/json');
+      if (mode === 'down') {res.statusCode = 503; return res.end('{}');}
+      const start = Number(new URL(req.url, 'http://fixture').searchParams.get('StartIndex'));
+      res.end(JSON.stringify({Items: start && mode === 'truncated' ? [] : [{Id: 'owned', Type: 'Movie', Name: 'Movie Candidate', ProviderIds: {Tmdb: '20'}}], TotalRecordCount: 3}));
+    });
+    const [radarrPort, embyPort] = await Promise.all([listen(radarr), listen(emby)]);
+    t.after(() => {radarr.close(); emby.close();});
+    const fixture = await startProvisionarr(t, {RADARR_URL: `http://${LOOPBACK_HOST}:${radarrPort}`, PROVISIONARR_EMBY_URL: `http://${LOOPBACK_HOST}:${embyPort}`, PROVISIONARR_EMBY_API_KEY: 'fixture-key'});
+    const payload = await (await fetch(`${fixture.base}/api/discover`, {headers: {cookie: fixture.cookie}})).json();
+    assert.equal(payload.movies.status, 'unavailable', mode);
+    assert.equal(payload.tv.status, 'unavailable', mode);
+    assert.match(payload.movies.message, /Emby library cannot be checked/);
+    assert.equal(Object.values(payload.movies.rails).flat().length, 0);
+  }
 });
 
 test('fixture-only owner catalog views and previews are typed, allowlisted, read-back, and write-locked', async t => {

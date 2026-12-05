@@ -93,6 +93,81 @@ profile is used only for that person's recommendation seeds and visible
 reasons; those recommendations and reasons are never shared with another user.
 See [catalog privacy](docs/CATALOG-PRIVACY.md) for the access-policy boundary.
 
+Each movie or series opens on its own detail page. Library pages read metadata,
+seasons, episodes and file information from Emby, including titles that were
+never requested through Provisionarr. Administrators can inspect reported file
+paths, sizes and quality; ordinary accounts receive availability and their own
+request status. These pages don't expose another user's viewing history.
+Title links work after reload or sign-in and retain the browse filters in their
+back link. Download requests still require confirmation.
+
+## Discover sources
+
+Discover can use TMDB for weekly trending, popular, top-rated and recent-release
+movie and TV shelves. Region, streaming service and genre filters use TMDB's
+catalog and JustWatch-backed subscription availability. A service filter does
+not represent that service's own popularity chart. New releases means titles
+released in the last 90 days, not titles recently added to a streaming service.
+
+Each shelf scrolls horizontally. Its heading and final **View all** card open
+the same category page, with the selected media type and filters preserved.
+Category pages provide a poster grid and pagination; title details link back
+to that category. Arrows are disabled when there is nothing to scroll toward.
+
+Categories keep their own rankings: a title can appear in both Trending and
+Most watched, but it appears only once within a category's browsing session.
+Discovery scans additional source pages after excluding owned and filtered
+titles. Restrictive filters can still produce short or empty pages; the next
+page control remains available when the source has more candidates. If a
+cached browsing session expires, the page offers a restart instead of silently
+skipping results.
+
+Create a [TMDB developer application](https://www.themoviedb.org/settings/api)
+and save its **API Read Access Token** in a private file outside the repository.
+Set `PROVISIONARR_TMDB_TOKEN_FILE` to the file's path inside the container. The
+app user must be able to read it; group and other permissions must be disabled
+(for example, mode `600`). Mount the file read-only, or place it in the existing
+private data volume. Don't put the token itself in Compose, an image, or Git.
+
+Feed responses are cached for 15 minutes. Refresh requests a new feed, subject
+to provider backoff and a one-minute per-user refresh limit. TV titles without
+a usable Sonarr identifier remain visible with requesting disabled.
+
+Shared Emby ownership is checked independently of linked viewing profiles, and
+owned titles are excluded from every shelf. If a configured Emby server cannot
+be checked, Discover reports that problem instead of showing unchecked titles.
+Private recommendation seeds remain isolated per user. Clearing
+`PROVISIONARR_TMDB_TOKEN_FILE` and restarting restores the legacy catalog path;
+it doesn't alter requests or library data.
+
+The interface includes TMDB and JustWatch attribution. Check
+[TMDB's terms and attribution requirements](https://developer.themoviedb.org/docs/faq)
+before distributing an instance. Additional ranking services aren't connected
+by a TMDB token; each needs its own supported integration and access terms.
+
+### Trakt public lists
+
+With TMDB configured, Trakt adds trending and weekly most-watched movie and TV
+shelves. Trakt supplies the rankings. Provisionarr first looks up each title
+by its exact ID through Radarr or Sonarr for available artwork and metadata.
+TMDB fills missing fields and validates the existing catalog filters; streaming
+availability still comes from TMDB's provider data. Emby ownership and duplicate
+checks still apply. A Trakt outage leaves the available TMDB shelves usable.
+
+Create a [Trakt application](https://developer.trakt.tv/apps), save its Client ID
+in a private file readable only by the application user, and set
+`PROVISIONARR_TRAKT_CLIENT_ID_FILE` to its path inside the container. Public
+lists don't require OAuth, PKCE, a Client Secret, or access to personal watch
+history. The registration form's development redirect is unused by this
+integration; Allowed origins can stay empty because requests run on the server.
+
+Trakt responses are cached for 15 minutes, with request coalescing and rate-limit
+backoff. Provisionarr doesn't hotlink Trakt's image CDN. Clear the Trakt file
+setting and restart to remove these shelves without changing library data or
+requests. Review [Trakt's app requirements](https://developer.trakt.tv/docs/create-an-app)
+before distributing an instance; public distribution requires the appropriate
+Production access. Provisionarr uses Trakt but is not endorsed or certified by Trakt.
+
 ## Generated stack deployment
 
 Guided setup can generate pinned Compose, environment, and instruction files

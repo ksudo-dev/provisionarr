@@ -48,6 +48,19 @@ test('historical fixture allowance is exact to blob, path, rule, and value', asy
   assert.equal(isHistoricalPublicDataAllowance({path:'CODE_OF_CONDUCT.md', rule:'personal email address', value:'other' + '@' + 'sudo-dev.com', blob:historicalConductBlob}), false);
 });
 
+test('historical email fixtures do not allow new or unrelated addresses', async () => {
+  const {isHistoricalPublicDataAllowance: allowed} = await import(allowanceModule);
+  const context = {path: 'test/email-notifications.test.js', rule: 'personal email address', blob: ['26141dd12d74af3b', '7f55cbccdb59391fa', '5bf5e19'].join('')};
+  for (const name of ['user', 'sender']) {
+    const value = name + '@' + 'example.test';
+    assert.equal(allowed({...context, value}), true);
+    assert.equal(allowed({...context, value, blob: undefined}), false);
+    assert.equal(allowed({...context, value, path: 'README.md'}), false);
+    assert.equal(allowed({...context, value, blob: '0'.repeat(40)}), false);
+  }
+  assert.equal(allowed({...context, value: 'real' + '@' + 'private.invalid'}), false);
+});
+
 test('path-sensitive allowances inspect the same blob at every path', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'provisionarr-public-scan-paths-'));
   try {

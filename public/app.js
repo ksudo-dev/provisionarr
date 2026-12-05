@@ -9,6 +9,9 @@ let lastAlertIds = new Set();
 let routeGeneration = 0;
 let routeTimer = null;
 let guidedSetupState = {step:1, values:{}, inventory:null};
+let discoverQuery = '';
+let discoverLoad = 0;
+let shelfCleanup = () => {};
 const guidedSetupCompletionKey = 'provisionarr-guided-setup-complete';
 
 async function api(path, options = {}) {
@@ -87,7 +90,9 @@ function setNavVisibility() {
     const visible = element.dataset.audience === 'all' || bootstrap.ownerAuthenticated || (!bootstrap.adminConfigured && element.dataset.route === 'settings');
     element.hidden = !visible;
   });
-  const current = (location.hash.match(/^#\/([^?]+)/) || [,'home'])[1];
+  const routeName = (location.hash.match(/^#\/([^?]+)/) || [,'home'])[1];
+  let current = routeName.startsWith('title/') ? safeBrowseHash(new URLSearchParams(location.hash.split('?')[1] || '').get('from')).slice(2).split('?')[0] : routeName;
+  if (current.startsWith('discover/')) current = 'home';
   $$('[data-route]').forEach(link => link.classList.toggle('active', link.dataset.route === current));
   const active=$(`[data-route="${current}"]`),menu=$('#mobile-menu');
   if(menu&&active){const label=active.textContent.trim();menu.textContent=`Menu · ${label}`;menu.setAttribute('aria-label',`Open navigation menu; current section ${label}`);}
@@ -200,34 +205,115 @@ function rankSearchResults(results, raw) {
   return (ranked.some(item=>item.exactTitle)?ranked.filter(item=>item.exactTitle):ranked).slice(0,24);
 }
 
-function openDetails(item) {
-  activeItem = item;
-  const requestable = Boolean(item.mediaRef || item.canRequest);
-  const seasonNumber = item.seasonNumber || item.requestedSeason;
-  const season = seasonNumber ? ` · Season ${seasonNumber}` : '';
-  $('#details-body').innerHTML = `<div class="details">
-    ${item.poster ? `<img src="${esc(item.poster)}" alt="${esc(item.title)} poster">` : '<div class="poster-placeholder">No artwork</div>'}
-    <div><small>${esc(item.mediaType || (item.serviceId === 'sonarr' ? 'Series' : 'Movie'))}${item.year ? ` · ${esc(item.year)}` : ''}${season}</small>
-      <h2>${esc(item.title)}</h2><p>${esc(item.overview || 'No description available.')}</p>
-      ${requestable ? `<button class="request-button" id="request-now">${bootstrap.ownerAuthenticated ? 'Download now' : 'Request download'}</button>` : '<p class="safe-note">This title is already in the media plan or library.</p>'}
-    </div></div>`;
-  $('#details').showModal();
-  if (requestable) $('#request-now').onclick = () => item.mediaRef ? prepareMediaProposal(item.mediaRef, item) : findRequestOptions(item);
+function titlePath(item) {
+  const supplied = String(item?.detailPath || '');
+  if (/^#\/title\/(movie|series)\/(tmdb|tvdb|emby|arr)\/[a-zA-Z0-9_-]+$/.test(supplied)) return supplied;
+  const identity = String(item?.identity || '').match(/^(movie|series):(tmdb|tvdb|emby|arr):([a-zA-Z0-9_-]+)$/);
+  if (identity) return `#/title/${identity[1]}/${identity[2]}/${identity[3]}`;
+  return '';
 }
 
-async function findRequestOptions(item) {
+function safeBrowseHash(value) {
+  return typeof value === 'string' && value.length <= 4096 && /^#\/(?:home|search|library|discover\/(?:movie|series)\/(?:traktTrending|traktWatched|trending|newReleases|popular|topRated|inspired|catalog))(\?[^#]*)?$/.test(value) ? value : '#/home';
+}
+
+function safeReturnHash(value) {
+  return typeof value === 'string' && value.length <= 8192 && /^#\/(?:title\/(?:movie|series)\/(?:tmdb|tvdb|emby|arr)\/[a-zA-Z0-9_-]+|discover\/(?:movie|series)\/(?:traktTrending|traktWatched|trending|newReleases|popular|topRated|inspired|catalog))(?:\?[^#]*)?$/.test(value) ? value : '';
+}
+
+function openDetails(item) {
+  const path = titlePath(item);
+  if (!path) { showToast('Details are unavailable for this title. Refresh the catalog and try again.'); return; }
+  const current = location.hash;
+  let from = current.startsWith('#/title/') ? safeBrowseHash(new URLSearchParams(current.split('?')[1] || '').get('from')) : safeBrowseHash(current);
+  if (from === '#/home' && discoverQuery) from = `#/home?${discoverQuery}`;
+  location.hash = `${path}?${new URLSearchParams({from})}`;
+}
+
+function titleAvailability(value) {
+  const labels = {available:'Available in your library',in_library:'Available in your library',partial:'Partially available',missing:'Not in your library',unavailable:'Availability unavailable',unknown:'Availability unknown',monitored:'Monitored by the media service',requested:'Requested',downloading:'Downloading'};
+  return typeof value === 'object' && value ? value.label || labels[value.status] || 'Availability unknown' : labels[value] || 'Availability unknown';
+}
+
+function titleDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric',timeZone:'UTC'}) : '';
+}
+
+function titleFileSize(value) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value)) || Number(value) < 0) return 'Size unavailable';
+  const bytes = Number(value);
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KiB','MiB','GiB','TiB'];
+  const unit = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)) - 1,units.length - 1);
+  return `${(bytes / 1024 ** (unit + 1)).toLocaleString(undefined,{maximumFractionDigits:2})} ${units[unit]}`;
+}
+
+function tmdbAttribution(includeAvailability = false) {
+  return `<a href="https://www.themoviedb.org/about/logos-attribution" target="_blank" rel="noopener noreferrer"><img src="/brand/tmdb.svg" width="92" alt="TMDB"></a><p>This product uses the TMDB API but is not endorsed or certified by TMDB.${includeAvailability ? ' Streaming availability data provided by <a href="https://www.justwatch.com" target="_blank" rel="noopener noreferrer">JustWatch</a>. Provider filters show subscription availability in the selected region.' : ''}</p>`;
+}
+
+function titleStorage(files) {
+  if (!bootstrap.ownerAuthenticated) return '';
+  const groups = new Map();
+  for (const file of Array.isArray(files) ? files : []) {
+    const season = file.seasonNumber;
+    const label = season !== null && season !== undefined ? (Number(season) === 0 ? 'Specials' : `Season ${season}`) : 'Media files';
+    if (!groups.has(label)) groups.set(label,[]);
+    groups.get(label).push(file);
+  }
+  const fileMarkup = file => `<article class="title-file"><div><strong>${esc([file.episodeNumber !== null && file.episodeNumber !== undefined ? `Episode ${file.episodeNumber}` : '',file.source].filter(Boolean).join(' · ') || 'Media file')}</strong><span>${esc([titleFileSize(file.sizeBytes),file.quality,file.resolution,file.videoCodec,file.audioCodec].filter(Boolean).join(' · '))}</span></div>${file.path ? `<code>${esc(file.path)}</code>` : '<p class="title-muted">File location unavailable.</p>'}</article>`;
+  return `<section class="title-section title-storage"><header><div><small>ADMINISTRATOR ONLY</small><h2>Files and storage</h2></div></header>${groups.size ? `<div class="title-file-groups">${[...groups].map(([label,rows]) => `<details class="title-season title-file-group" ${groups.size === 1 && rows.length <= 3 ? 'open' : ''}><summary><span><strong>${esc(label)}</strong><small>${rows.length} ${rows.length === 1 ? 'file' : 'files'}</small></span></summary><div class="title-file-list">${rows.map(fileMarkup).join('')}</div></details>`).join('')}</div>` : '<p class="title-muted">No file information is available from the connected media services.</p>'}</section>`;
+}
+
+function titleSeasons(seasons) {
+  if (!Array.isArray(seasons) || !seasons.length) return '<section class="title-section"><h2>Seasons and episodes</h2><p class="title-muted">Season and episode information is currently unavailable.</p></section>';
+  return `<section class="title-section"><h2>Seasons and episodes</h2><div class="title-seasons">${seasons.map((season,index) => {
+    const episodes = Array.isArray(season.episodes) ? season.episodes : [];
+    const counts = Number.isFinite(season.episodeCount) ? `${season.episodeCount} episode${season.episodeCount === 1 ? '' : 's'}${Number.isFinite(season.availableEpisodeCount) ? ` · ${season.availableEpisodeCount} available` : ''}` : '';
+    return `<details class="title-season" ${index === 0 ? 'open' : ''}><summary><span><strong>${esc(season.name || (season.seasonNumber === 0 ? 'Specials' : `Season ${season.seasonNumber}`))}</strong><small>${esc([counts,titleAvailability(season.availability)].filter(Boolean).join(' · '))}</small></span></summary><div class="title-season-body">${season.overview ? `<p>${esc(season.overview)}</p>` : ''}${season.mediaRef && season.requestable !== false ? `<button type="button" class="secondary" data-season-request="${index}">${bootstrap.ownerAuthenticated ? 'Download' : 'Request'} ${season.seasonNumber === 0 ? 'specials' : `season ${esc(season.seasonNumber)}`}</button>` : season.requestUnavailableReason ? `<p class="title-muted">${esc(season.requestUnavailableReason)}</p>` : ''}${episodes.length ? `<ol class="title-episodes">${episodes.map(episode => `<li><span class="title-episode-number" aria-label="Episode ${esc(episode.episodeNumber)}">${esc(episode.episodeNumber ?? '—')}</span><div><h3>${esc(episode.title || 'Untitled episode')}</h3><p class="title-episode-meta">${esc([titleDate(episode.airDate),episode.runtimeMinutes ? `${episode.runtimeMinutes} min` : '',titleAvailability(episode.availability)].filter(Boolean).join(' · '))}</p>${episode.overview ? `<p>${esc(episode.overview)}</p>` : ''}</div></li>`).join('')}</ol>` : '<p class="title-muted">Episode details are unavailable.</p>'}</div></details>`;
+  }).join('')}</div></section>`;
+}
+
+function titlePageContent(data, type, from) {
+  const item = data.item || {};
+  const genres = (item.genreNames || item.genres || []).map(genre => typeof genre === 'string' ? genre : genre.name).filter(Boolean);
+  const rating = Number(item.rating);
+  const facts = [[type === 'series' ? 'First aired' : 'Released',titleDate(item.releaseDate) || item.year],['Runtime',item.runtimeMinutes ? `${item.runtimeMinutes} minutes` : ''],['Rating',item.rating !== null && item.rating !== undefined && Number.isFinite(rating) && rating > 0 ? `${rating.toFixed(1)} / 10` : ''],['Content rating',item.contentRating],['Studio',(item.studioNames || []).join(', ')]].filter(([,value]) => value);
+  const canRequest = item.requestable !== false && Boolean(item.mediaRef);
+  const requests = Array.isArray(data.requests) ? data.requests : [];
+  const errors = Array.isArray(data.errors) ? data.errors : [];
+  return `<article class="title-page"><nav class="title-breadcrumb" aria-label="Title navigation"><a class="secondary" href="${esc(from)}">‹ Back to ${from.startsWith('#/library') ? 'library' : from.startsWith('#/search') ? 'search' : from.startsWith('#/discover/') ? 'category' : 'Discover'}</a><button class="text-button" id="title-refresh" type="button">Refresh details</button></nav><section class="title-hero">${item.backdrop ? `<img class="title-backdrop" src="${esc(item.backdrop)}" alt="">` : ''}<div class="title-hero-content">${item.poster ? `<img class="title-cover" src="${esc(item.poster)}" alt="${esc(item.title)} poster">` : '<div class="title-cover title-cover-empty">No artwork available</div>'}<div class="title-heading"><small>${type === 'series' ? 'TV SERIES' : 'MOVIE'}${item.year ? ` · ${esc(item.year)}` : ''}</small><h1 tabindex="-1" id="title-heading">${esc(item.title || 'Title details')}</h1>${item.tagline ? `<p class="title-tagline">${esc(item.tagline)}</p>` : ''}<div class="title-genres">${genres.map(genre => `<span>${esc(genre)}</span>`).join('')}</div><p class="title-availability">${esc(titleAvailability(data.availability))}</p>${canRequest ? `<button class="request-button" id="request-now" type="button">${bootstrap.ownerAuthenticated ? 'Download now' : 'Request download'}</button>` : `<p class="title-request-note">${esc(item.requestUnavailableReason || 'This title is not currently available to request.')}</p>`}</div></div></section>${errors.length || data.status === 'partial' ? '<p class="discover-notice" role="status">Some details could not be loaded. Available information is shown below; refresh to try again.</p>' : ''}<div class="title-main"><section class="title-section"><h2>Overview</h2><p class="title-synopsis">${esc(item.overview || 'A synopsis is not currently available.')}</p>${facts.length ? `<dl class="title-facts">${facts.map(([name,value]) => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>` : ''}</section>${requests.length ? `<section class="title-section title-requests"><h2>Your requests</h2>${requests.map(request => `<p><strong>${esc(friendlyStatus(request.displayStatus || request.status))}</strong>${request.requestedSeason !== null && request.requestedSeason !== undefined ? (Number(request.requestedSeason) === 0 ? ' · Specials' : ` · Season ${esc(request.requestedSeason)}`) : ''}${request.createdAt ? ` · ${esc(titleDate(request.createdAt))}` : ''}</p>`).join('')}</section>` : ''}${type === 'series' ? titleSeasons(data.seasons) : ''}${Array.isArray(item.cast) && item.cast.length ? `<section class="title-section"><h2>Cast</h2><div class="title-cast" tabindex="0" role="region" aria-label="Cast">${item.cast.slice(0,20).map(person => `<article>${person.profile ? `<img src="${esc(person.profile)}" alt="" loading="lazy">` : '<div class="title-cast-empty" aria-hidden="true"></div>'}<strong>${esc(person.name)}</strong>${person.character ? `<span>${esc(person.character)}</span>` : ''}</article>`).join('')}</div></section>` : ''}${titleStorage(data.storage)}</div>${data.attribution?.tmdb || data.sources?.includes('tmdb') || data.source === 'tmdb' ? `<footer class="discover-attribution">${tmdbAttribution()}</footer>` : ''}</article>`;
+}
+
+async function renderTitle(type, source, id, params = new URLSearchParams()) {
+  const generation = routeGeneration;
+  const from = safeBrowseHash(params.get('from'));
+  $('#page').innerHTML = '<div class="discover-loading" role="status">Loading title details…</div>';
   try {
-    const data = await api(`/api/search?q=${encodeURIComponent(item.title)}`);
-    const result = rankSearchResults(data.results, item.title)[0];
-    if (!result?.mediaRef) throw new Error('That title is not available to request right now.');
-    $('#details').close();
-    prepareMediaProposal(result.mediaRef, result);
-  } catch (error) { showToast(error.message); }
+    const data = await api(`/api/titles/${encodeURIComponent(type)}/${encodeURIComponent(source)}/${encodeURIComponent(id)}`);
+    if (generation !== routeGeneration) return;
+    if (!data.item) throw new Error('Details for this title are currently unavailable.');
+    activeItem = data.item;
+    document.title = `${data.item.title || 'Title details'} · ${bootstrap.appName || 'Provisionarr'}`;
+    $('#page').innerHTML = titlePageContent(data,type,from);
+    $('#title-heading').focus({preventScroll:true});
+    $('#title-refresh').onclick = () => route();
+    if ($('#request-now')) $('#request-now').onclick = () => prepareMediaProposal(data.item.mediaRef,data.item);
+    $$('[data-season-request]').forEach(button => button.onclick = () => {
+      const season = data.seasons[Number(button.dataset.seasonRequest)];
+      prepareMediaProposal(season.mediaRef,{title:`${data.item.title} · ${season.name || `Season ${season.seasonNumber}`}`});
+    });
+  } catch (error) {
+    if (generation !== routeGeneration) return;
+    $('#page').innerHTML = `<nav class="title-breadcrumb"><a class="secondary" href="${esc(from)}">‹ Back to browsing</a></nav>${errorPanel(error.message,location.hash)}`;
+    bindRetry();
+  }
 }
 
 async function prepareMediaProposal(mediaRef, item = activeItem) {
   if (!bootstrap.authenticated) return goSignIn('Sign in before requesting a title.');
-  $('#details').close();
   showProposal({mediaRef, title:item?.title || 'this title'});
 }
 
@@ -247,6 +333,7 @@ function showProposal(proposal) {
       $('#confirm-dialog').close();
       showToast(result.message || `${result.title} was requested.`);
       if (location.hash.startsWith('#/requests')) setTimeout(renderRequests, 500);
+      if (location.hash.startsWith('#/title/')) route();
     } catch (error) { $('#confirm-action').disabled = false; showToast(error.message); }
   };
   $('#cancel-action').onclick = async () => {
@@ -275,21 +362,220 @@ function bindSearch(context={}) {
   $('#query').onkeydown = event => { if (event.key === 'Enter') go(); };
 }
 
-async function renderHome(params = new URLSearchParams()) {
-  const displayName = bootstrap.user?.displayName || bootstrap.user?.username || '';
-  const generation=routeGeneration,type=['movie','series'].includes(params.get('type'))?params.get('type'):'movie',upcoming=params.get('upcoming')==='1';
-  $('#page').innerHTML = `<section class="hero"><div class="intro">${displayName ? `<small class="welcome">Welcome, ${esc(displayName)}</small>` : ''}<h1>What do you want to watch?</h1>${searchBox({type,upcoming})}<p>Search once. Provisionarr handles the complicated parts.</p></div><div class="featured"><div class="feature-copy"><small>CURATED FOR YOUR LIBRARY</small><h2>Your next favorite is waiting.</h2><p>Browse personal recommendations, current favorites, and new releases. Request a title in two clicks.</p><a class="primary" href="#/search">Explore everything <b>›</b></a></div></div></section>${catalogControls({type,upcoming})}<div id="discover-catalog" class="discover-catalog"><div class="empty">Loading recommendations…</div></div>`;
-  bindSearch({type,upcoming});bindCatalogControls({type,upcoming,discover:true});
+const discoverCategoryNames = {traktTrending:'Trending on Trakt · Last 24 hours',traktWatched:'Most watched on Trakt · This week',trending:'Trending this week',newReleases:'New releases',popular:'Popular',topRated:'Top rated',inspired:'Inspired by your library',catalog:'Generic TV catalog'};
+
+function categoryFilters(params) {
+  const result = new URLSearchParams();
+  ['region','provider','genre'].forEach(key => { if (params.get(key)) result.set(key,params.get(key)); });
+  if (params.get('upcoming') === '1') result.set('upcoming','1');
+  return result;
+}
+
+function categoryHash(type, category, params = new URLSearchParams(discoverQuery), page = 1) {
+  const query = categoryFilters(params);
+  if (page > 1) query.set('page',String(page));
+  return `#/discover/${type}/${category}${query.size ? `?${query}` : ''}`;
+}
+
+function discoverShelf(key, title, items, type, params = new URLSearchParams(discoverQuery)) {
+  const rows = splitMedia(items)[type];
+  if (!rows.length) return '';
+  const href = categoryHash(type,key,params);
+  return `<section class="discover-shelf" aria-labelledby="shelf-${key}-title"><header><h2 id="shelf-${key}-title"><a href="${esc(href)}">${esc(title)} <span aria-hidden="true">›</span></a></h2><div class="discover-shelf-controls"><button type="button" data-scroll-shelf="${key}" data-direction="-1" aria-label="Previous ${esc(title)} titles" aria-controls="shelf-${key}" disabled>‹</button><button type="button" data-scroll-shelf="${key}" data-direction="1" aria-label="Next ${esc(title)} titles" aria-controls="shelf-${key}" disabled>›</button></div></header><div class="discover-poster-rail" id="shelf-${key}" tabindex="0" aria-label="${esc(title)} titles">${renderRail(rows,'discover-poster')}<a class="discover-view-all" href="${esc(href)}" aria-label="View all ${esc(title)} titles"><span aria-hidden="true">→</span><strong>View all</strong><small>${esc(title)}</small></a></div></section>`;
+}
+
+function bindShelfControls() {
+  shelfCleanup();
+  const cleanups = [];
+  $$('.discover-poster-rail').forEach(shelf => {
+    const buttons = $$(`[aria-controls="${shelf.id}"][data-scroll-shelf]`);
+    const maximum = () => Math.max(0,shelf.scrollWidth - shelf.clientWidth);
+    const update = () => {
+      const max = maximum(),left = Math.max(0,Math.min(max,shelf.scrollLeft));
+      buttons.forEach(button => { button.disabled = max <= 2 || (Number(button.dataset.direction) < 0 ? left <= 2 : left >= max - 2); });
+    };
+    const move = direction => {
+      const max = maximum(),left = Math.max(0,Math.min(max,shelf.scrollLeft));
+      const edge = shelf.getBoundingClientRect().left;
+      const positions = [...shelf.children].map(child => Math.max(0,child.getBoundingClientRect().left - edge + shelf.scrollLeft));
+      const wanted = left + direction * Math.max(1,shelf.clientWidth * .8);
+      const target = direction > 0 ? positions.find(position => position >= wanted) ?? max : positions.filter(position => position <= wanted).pop() ?? 0;
+      shelf.scrollLeft = Math.max(0,Math.min(max,target));
+      update();
+    };
+    buttons.forEach(button => { button.onclick = () => move(Number(button.dataset.direction)); });
+    shelf.addEventListener('scroll',update,{passive:true});
+    shelf.onkeydown = event => {
+      if (event.target !== shelf || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+      event.preventDefault();
+      if (event.key === 'Home' || event.key === 'End') { shelf.scrollLeft = event.key === 'Home' ? 0 : maximum(); update(); }
+      else move(event.key === 'ArrowRight' ? 1 : -1);
+    };
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(update); observer.observe(shelf);
+      cleanups.push(() => observer.disconnect());
+    } else {
+      window.addEventListener('resize',update); cleanups.push(() => window.removeEventListener('resize',update));
+    }
+    cleanups.push(() => shelf.removeEventListener('scroll',update));
+    update();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(update);
+  });
+  shelfCleanup = () => cleanups.forEach(cleanup => cleanup());
+}
+
+function discoveryAttribution(source, attribution) {
+  let markup = source === 'tmdb' || attribution?.tmdb ? tmdbAttribution(true) : esc(typeof attribution === 'string' ? attribution : 'Catalog data from connected services.');
+  if (attribution?.trakt) markup += '<p>Provisionarr uses <a href="https://trakt.tv" target="_blank" rel="noopener noreferrer">Trakt</a> but is not endorsed or certified by Trakt.</p>';
+  return markup;
+}
+
+async function renderDiscoverCategory(type, category, params = new URLSearchParams(), retry = false) {
+  const generation = routeGeneration;
+  const filters = categoryFilters(params);
+  const page = Math.max(1,Math.min(500,Number.parseInt(params.get('page'),10) || 1));
+  const homeParams = new URLSearchParams({type,...Object.fromEntries(filters)});
+  const home = `#/home?${homeParams}`;
+  const heading = discoverCategoryNames[category];
+  const retryPage = () => { routeGeneration += 1; return renderDiscoverCategory(type,category,params,true); };
+  document.title = `${heading} · ${bootstrap.appName || 'Provisionarr'}`;
+  $('#page').innerHTML = `<section class="discover-category-page"><nav class="title-breadcrumb"><a class="secondary" href="${esc(home)}">‹ Back to Discover</a></nav><header class="page-heading"><div><small>${type === 'series' ? 'TV SHOWS' : 'MOVIES'}</small><h1 id="category-title" tabindex="-1">${esc(heading)}</h1><p>Browsing with your selected region, provider, genre, and release filters.</p></div></header><div id="category-results" aria-busy="true"><div class="discover-loading" role="status">Loading category…</div></div><div id="category-pagination" class="catalog-pagination"></div><footer id="category-attribution" class="discover-attribution"></footer></section>`;
   try {
-    const data = await api(`/api/discover?type=${encodeURIComponent(type)}${upcoming?'&upcoming=1':''}`);
-    if(generation!==routeGeneration)return;
-    $('#discover-catalog').innerHTML=type==='series'?discoveryState('TV shows','series',data.tv):discoveryState('Movies','movie',data.movies);
+    const query = new URLSearchParams({type,category,...Object.fromEntries(filters),page:String(page)});
+    if (retry) query.set('retry','1');
+    const data = await api(`/api/discover/category?${query}`);
+    if (generation !== routeGeneration) return;
+    if (data.title) $('#category-title').textContent = data.title;
+    const items = splitMedia(data.items || [])[type];
+    const errors = Object.keys(data.errors || {});
+    const unavailable = data.status === 'unavailable';
+    const notice = data.message || (errors.length || data.status === 'partial' ? 'Some results are temporarily unavailable. You can retry this page.' : '');
+    $('#category-results').innerHTML = `${notice ? `<p class="discover-notice" role="status">${esc(notice)}</p>` : ''}${items.length ? `<div class="poster-grid discover-category-grid">${renderRail(items,'discover-poster')}</div>` : `<div class="catalog-state"><strong>${unavailable ? 'This category is unavailable.' : 'No titles on this page.'}</strong><span>${unavailable ? 'Try again when the connected source is available.' : 'You can change your filters or continue if another page is available.'}</span></div>`}`;
+    const nextPage = Number(data.nextPage);
+    const next = Number.isInteger(nextPage) && nextPage > 0 && nextPage !== page && (data.hasMore || nextPage === 1) ? `<a class="secondary" href="${esc(categoryHash(type,category,filters,nextPage))}">${nextPage === 1 ? 'Restart from page 1' : 'Next page'} ›</a>` : '';
+    const previous = page > 1 ? `<a class="secondary" href="${esc(categoryHash(type,category,filters,page - 1))}">‹ Previous page</a>` : '';
+    const end = !next && !unavailable && !errors.length && data.status !== 'partial' && data.hasMore === false ? '<span>End of available results</span>' : '';
+    $('#category-pagination').innerHTML = `${previous}<span>Page ${page}</span>${next}${end}${unavailable || errors.length || data.status === 'partial' ? '<button class="secondary" id="category-retry" type="button">Retry page</button>' : ''}`;
+    const timestamp = data.fetchedAt ? new Date(data.fetchedAt) : null;
+    $('#category-attribution').innerHTML = `${timestamp && Number.isFinite(timestamp.getTime()) ? `<p>Updated <time datetime="${esc(timestamp.toISOString())}">${esc(timestamp.toLocaleString())}</time></p>` : ''}${discoveryAttribution(data.source,data.attribution)}`;
+    if ($('#category-retry')) $('#category-retry').onclick = retryPage;
     bindPosters();
+    $('#category-title').focus();
   } catch (error) {
-    if(generation!==routeGeneration)return;
-    $('#discover-catalog').innerHTML = errorPanel(error.message, '#/home');
-    bindRetry();
+    if (generation !== routeGeneration) return;
+    $('#category-results').innerHTML = errorPanel(error.message,location.hash);
+    const button = $('#category-results [data-retry]');
+    if (button) button.onclick = retryPage;
+  } finally {
+    if (generation === routeGeneration) $('#category-results').setAttribute('aria-busy','false');
   }
+}
+
+function discoverFeature(catalog, type) {
+  const rails = catalog?.rails || {};
+  const item = splitMedia([...(rails.trending || []), ...(rails.popular || []), ...(rails.newReleases || [])])[type].find(row => row.backdrop);
+  if (!item) return '';
+  const rating = Number(item.rating);
+  const metadata = [item.year, Number.isFinite(rating) && rating > 0 ? `${rating.toFixed(1)} / 10` : '', type === 'series' ? 'TV series' : 'Movie'].filter(Boolean).join(' · ');
+  return `<section class="discover-feature" aria-label="Featured title"><img class="discover-backdrop" src="${esc(item.backdrop)}" alt="" fetchpriority="high"><div class="discover-feature-copy"><h2>${esc(item.title)}</h2><p class="discover-feature-meta">${esc(metadata)}</p><p class="discover-overview">${esc(item.overview || 'Explore this title and its request options.')}</p><button class="request-button" id="discover-feature-details" type="button" data-item='${esc(JSON.stringify(item))}'>More details</button></div></section>`;
+}
+
+function discoverContent(catalog, type, options, params = new URLSearchParams(discoverQuery)) {
+  if (!catalog || catalog.status === 'unavailable') return `<div class="catalog-state unavailable"><strong>${type === 'series' ? 'TV' : 'Movie'} discovery is unavailable.</strong><span>${esc(catalog?.message || 'The catalog could not be loaded. Try refreshing.')}</span></div>`;
+  const rails = catalog.rails || {};
+  const definitions = catalog.generic ? [['catalog','Generic TV catalog']] : [
+    ['traktTrending','Trending on Trakt · Last 24 hours'], ['traktWatched','Most watched on Trakt · This week'],
+    ['trending', options?.configured ? 'Trending this week' : 'Trending'],
+    ['newReleases','New releases'], ['popular','Popular'], ['topRated','Top rated'], ['inspired','Inspired by your library']
+  ];
+  const shelves = definitions.map(([key,title]) => discoverShelf(key,title,rails[key] || [],type,params)).join('');
+  const errors = Object.keys(catalog.errors || {});
+  return `${discoverFeature(catalog,type)}${errors.length ? '<p class="discover-notice" role="status">Some shelves could not be refreshed. Available results are shown below.</p>' : ''}${shelves || `<div class="catalog-state"><strong>No titles match these filters.</strong><span>${esc(catalog.message || 'Try another service or genre, or include upcoming titles.')}</span></div>`}`;
+}
+
+function discoverOptionList(rows, value, allLabel = '') {
+  return `${allLabel ? `<option value="">${esc(allLabel)}</option>` : ''}${(rows || []).map(row => `<option value="${esc(row.id)}" ${String(row.id) === value ? 'selected' : ''}>${esc(row.name)}</option>`).join('')}`;
+}
+
+async function renderHome(params = new URLSearchParams()) {
+  if (!params.size && discoverQuery) params = new URLSearchParams(discoverQuery);
+  const generation = routeGeneration;
+  const type = params.get('type') === 'series' ? 'series' : 'movie';
+  const state = new URLSearchParams({type,region:params.get('region') || 'US'});
+  ['provider','genre'].forEach(key => { if (params.get(key)) state.set(key,params.get(key)); });
+  if (params.get('upcoming') === '1') state.set('upcoming','1');
+  discoverQuery = state.toString();
+  $('#page').innerHTML = `<section class="discover-page"><header class="discover-toolbar"><h1>Discover</h1><label class="discover-type"><span class="sr-only">Browse media type</span><select id="catalog-context"><option value="movie" ${type === 'movie' ? 'selected' : ''}>Movies</option><option value="series" ${type === 'series' ? 'selected' : ''}>TV shows</option></select></label>${searchBox()}<div class="discover-filters"><label>Region<select id="discover-region" disabled><option>${esc(state.get('region'))}</option></select></label><label>Provider<select id="discover-provider" disabled><option>Loading services…</option></select></label><label>Genre<select id="discover-genre" disabled><option>Loading genres…</option></select></label></div><button class="secondary discover-refresh" id="discover-refresh" type="button">↻ Refresh</button></header><div class="discover-status"><label class="catalog-upcoming"><input id="catalog-upcoming" type="checkbox" ${state.has('upcoming') ? 'checked' : ''}> Include upcoming</label><span id="discover-library-status">Checking library availability…</span><span id="discover-freshness"></span></div><p class="discover-notice" id="discover-provider-status" role="status" hidden></p><div id="discover-catalog" class="discover-catalog" aria-busy="true"><div class="discover-loading" role="status">Finding your next watch…</div></div><footer class="discover-attribution" id="discover-attribution"></footer></section>`;
+  bindSearch({type,upcoming:state.has('upcoming')});
+  const navigate = () => { discoverQuery = state.toString(); location.hash = `#/home?${state}`; };
+  $('#catalog-context').onchange = event => { state.set('type',event.target.value); state.delete('genre'); navigate(); };
+  $('#catalog-upcoming').onchange = event => { if (event.target.checked) state.set('upcoming','1'); else state.delete('upcoming'); navigate(); };
+  let options = null;
+  try {
+    options = await api(`/api/discover/options?type=${type}&region=${encodeURIComponent(state.get('region'))}`);
+    if (generation !== routeGeneration) return;
+    if (options.configured) {
+      const regions = options.regions?.length ? options.regions : [{id:state.get('region'),name:state.get('region')}];
+      $('#discover-region').innerHTML = discoverOptionList(regions,state.get('region'));
+      $('#discover-provider').innerHTML = discoverOptionList(options.providers,state.get('provider') || '','All services');
+      $('#discover-genre').innerHTML = discoverOptionList(options.genres,state.get('genre') || '','All genres');
+      ['region','provider','genre'].forEach(key => {
+        const select = $(`#discover-${key}`);
+        select.disabled = false;
+        select.onchange = () => { if (select.value) state.set(key,select.value); else state.delete(key); if (key === 'region') state.delete('provider'); navigate(); };
+      });
+    } else {
+      $('#discover-provider').innerHTML = '<option>Services unavailable</option>';
+      $('#discover-genre').innerHTML = '<option>Genres unavailable</option>';
+      $('#discover-provider-status').hidden = false;
+      $('#discover-provider-status').textContent = 'Streaming discovery is not configured. Showing available recommendations from connected services.';
+    }
+  } catch {
+    if (generation !== routeGeneration) return;
+    $('#discover-provider').innerHTML = '<option>Services unavailable</option>';
+    $('#discover-genre').innerHTML = '<option>Genres unavailable</option>';
+    $('#discover-provider-status').hidden = false;
+    $('#discover-provider-status').textContent = 'Discovery filters are temporarily unavailable. Available catalog results are shown below.';
+  }
+  const load = async (refresh = false) => {
+    const loadId = ++discoverLoad;
+    const query = new URLSearchParams(state);
+    if (refresh) query.set('refresh','1');
+    const current = () => generation === routeGeneration && loadId === discoverLoad;
+    $('#discover-refresh').disabled = true;
+    $('#discover-refresh').textContent = refresh ? 'Refreshing…' : 'Loading…';
+    $('#discover-catalog').setAttribute('aria-busy','true');
+    try {
+      const data = await api(`/api/discover?${query}`);
+      if (!current()) return;
+      const catalog = type === 'series' ? data.tv : data.movies;
+      $('#discover-catalog').innerHTML = discoverContent(catalog,type,options,state);
+      $('#discover-library-status').textContent = data.libraryChecked === true ? 'Already in your Emby library is hidden' : 'Emby library filtering could not be verified';
+      const fetchedAt = catalog?.fetchedAt || data.fetchedAt;
+      const timestamp = fetchedAt ? new Date(fetchedAt) : null;
+      $('#discover-freshness').innerHTML = timestamp && Number.isFinite(timestamp.getTime()) ? `Updated <time datetime="${esc(timestamp.toISOString())}">${esc(timestamp.toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))}</time>` : 'Update time unavailable';
+      const source = catalog?.source || data.source || options?.source;
+      const attribution = catalog?.attribution || data.attribution;
+      $('#discover-attribution').innerHTML = discoveryAttribution(source,attribution);
+      bindPosters();
+      const feature = $('#discover-feature-details');
+      if (feature) feature.onclick = () => openDetails(JSON.parse(feature.dataset.item));
+      bindShelfControls();
+    } catch (error) {
+      if (!current()) return;
+      $('#discover-catalog').innerHTML = errorPanel(error.message);
+      $('#discover-library-status').textContent = 'Library filtering unavailable';
+      $('#discover-freshness').textContent = 'Refresh failed';
+    } finally {
+      if (current()) {
+        $('#discover-refresh').disabled = false;
+        $('#discover-refresh').textContent = '↻ Refresh';
+        $('#discover-catalog').setAttribute('aria-busy','false');
+      }
+    }
+  };
+  $('#discover-refresh').onclick = () => load(true);
+  await load();
 }
 
 async function renderSearch(query = '', params = new URLSearchParams()) {
@@ -331,13 +617,14 @@ function bindLogin() {
   if (!form) return;
   form.onsubmit = async event => {
     event.preventDefault();
-    try { await api('/api/auth/login', {method:'POST', body:JSON.stringify(Object.fromEntries(new FormData(form)))}); await loadBootstrap(); const displayName=bootstrap.user?.displayName||bootstrap.user?.username||'there',landing=await ownerLandingHash(),alreadyLanding=location.hash===landing; location.hash=landing; showToast(`Welcome, ${displayName}.`); if(alreadyLanding)route();loadHealth(); }
+    try { await api('/api/auth/login', {method:'POST', body:JSON.stringify(Object.fromEntries(new FormData(form)))}); await loadBootstrap(); const displayName=bootstrap.user?.displayName||bootstrap.user?.username||'there',landing=safeReturnHash(new URLSearchParams(location.hash.split('?')[1] || '').get('returnTo')) || await ownerLandingHash(),alreadyLanding=location.hash===landing; location.hash=landing; showToast(`Welcome, ${displayName}.`); if(alreadyLanding)route();loadHealth(); }
     catch (error) { showToast(error.message); }
   };
 }
 
 function goSignIn(message) {
-  location.hash = '#/account';
+  const returnTo = safeReturnHash(location.hash);
+  location.hash = returnTo ? `#/account?${new URLSearchParams({returnTo})}` : '#/account';
   setTimeout(() => { showToast(message); $('#login-form input')?.focus(); }, 50);
 }
 
@@ -953,7 +1240,7 @@ async function renderSettings(section = 'general') {
   try {
     const [{settings, profiles, embyUsers = []}, {users}] = await Promise.all([api('/api/admin/settings'), api('/api/admin/users')]);
     const embyOptions = user => `<option value="">Use the shared library</option>${embyUsers.map(profile => `<option value="${esc(profile.id)}" ${user.preferences?.embyUserId === profile.id ? 'selected' : ''}>${esc(profile.name)}</option>`).join('')}`;
-    $('#page').innerHTML = `<section class="page-heading"><div><small>OWNER-ONLY</small><h1>Settings</h1><p>Control request limits, storage warnings, notifications, users, and account security.</p></div></section><div class="settings-layout"><nav class="settings-nav" aria-label="Settings sections"><a href="#/settings?section=general">General</a><a href="#/settings?section=requests">Requests</a><a href="#/settings?section=notifications">Notifications</a><a href="#/settings?section=users">Users</a><a href="#/settings?section=security">Security</a></nav><div><form id="settings-form"><section class="settings-group" id="general"><h2>General</h2><p class="settings-copy">Provisionarr applies these choices through the connected ARR services.</p><div class="form-grid two"><label>Application name<input name="appName" value="${esc(settings.appName)}"></label><label>Discovery items per rail<input name="discoveryLimit" type="number" min="4" max="24" value="${esc(settings.discoveryLimit)}"></label><label>Storage warning (GB free)<input name="minFreeGb" type="number" value="${esc(settings.minFreeGb)}"></label><label>Storage warning (% free)<input name="minFreePercent" type="number" value="${esc(settings.minFreePercent)}"></label></div></section><section class="settings-group" id="requests-settings"><h2>Requests</h2><div class="form-grid two"><label>Movie quality profile<select name="movieQualityProfileId">${profiles.movies.map(p => `<option value="${p.id}" ${Number(settings.movieQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label><label>TV quality profile<select name="tvQualityProfileId">${profiles.tv.map(p => `<option value="${p.id}" ${Number(settings.tvQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>${settingToggle('autoSearch','Start searching after a request',settings.autoSearch)}${settingToggle('allowUserRefetch','Allow users to retry ordinary failed requests',settings.allowUserRefetch)}</section><section class="settings-group" id="notifications-settings"><h2>Email notifications</h2><p class="settings-copy">Provisionarr stores SMTP credentials on this server and never returns them to the browser.</p><div class="form-grid two"><label>SMTP host<input name="smtpHost" value="${esc(settings.smtpHost || '')}" placeholder="smtp.example.com"></label><label>Port<input name="smtpPort" type="number" value="${esc(settings.smtpPort || 587)}"></label><label>Username<input name="smtpUser" value="${esc(settings.smtpUser || '')}" autocomplete="off"></label><label>Password<input name="smtpPass" type="password" placeholder="${settings.smtpPasswordSet ? 'Saved; leave blank to keep' : 'SMTP password'}" autocomplete="new-password"></label><label>From address<input name="smtpFrom" value="${esc(settings.smtpFrom || '')}" placeholder="Provisionarr &lt;arr@example.com&gt;"></label></div>${settingToggle('smtpSecure','Use implicit TLS',settings.smtpSecure)}${settingToggle('notificationsEnabled','Enable notifications',settings.notificationsEnabled)}${settingToggle('notifyAvailable','When a request is ready',settings.notifyAvailable)}${settingToggle('notifyFailed','When a request needs attention',settings.notifyFailed)}${settingToggle('notifyDiskLow','When storage is low',settings.notifyDiskLow)}<button type="button" class="secondary" id="test-email">Send test email</button></section><button class="request-button save-settings" type="submit">Save settings</button></form><section class="settings-group" id="users-settings"><h2>Users</h2><p class="settings-copy">Each person has a separate account and request history. Link an Emby profile to use that person's watch history for recommendations.</p><div id="user-list" class="request-list">${users.map(user => `<article class="request-row user-admin-row"><div class="user-identity"><strong>${esc(user.displayName)}</strong><span>@${esc(user.username)}${user.email ? ` · ${esc(user.email)}` : ''}</span></div><label class="emby-link">Emby recommendation profile<select data-emby-user="${esc(user.id)}">${embyOptions(user)}</select></label><div class="user-actions"><button class="text-button" data-save-emby-user="${esc(user.id)}" type="button">Save profile</button>${user.role !== 'owner' ? `<button class="text-button danger" data-delete-user="${esc(user.id)}" type="button">Remove</button>` : '<b class="request-status">ADMIN</b>'}</div></article>`).join('')}</div><form id="user-form" class="form-grid two compact"><label>Username<input name="username" required></label><label>Display name<input name="displayName" required></label><label>Email<input name="email" type="email"></label><label>Temporary password<input name="password" type="password" minlength="10" required></label><button class="secondary" type="submit">Add user</button></form></section><section class="settings-group" id="security-settings"><h2>Security</h2><p class="settings-copy">Changing the administrator password signs out every active session for that account.</p><form id="password-form" class="form-grid two"><label>Current password<input name="currentPassword" type="password" required autocomplete="current-password"></label><label>New password<input name="newPassword" type="password" minlength="10" required autocomplete="new-password"></label><button class="secondary" type="submit">Change password</button></form></section></div></div>`;
+    $('#page').innerHTML = `<section class="page-heading"><div><small>OWNER-ONLY</small><h1>Settings</h1><p>Control request limits, storage warnings, notifications, users, and account security.</p></div></section><div class="settings-layout"><nav class="settings-nav" aria-label="Settings sections"><a href="#/settings?section=general">General</a><a href="#/settings?section=requests">Requests</a><a href="#/settings?section=notifications">Notifications</a><a href="#/settings?section=users">Users</a><a href="#/settings?section=security">Security</a></nav><div><form id="settings-form"><section class="settings-group" id="general"><h2>General</h2><p class="settings-copy">Provisionarr applies these choices through the connected ARR services.</p><div class="form-grid two"><label>Application name<input name="appName" value="${esc(settings.appName)}"></label><label>Discovery items per rail<input name="discoveryLimit" type="number" min="4" max="24" value="${esc(settings.discoveryLimit)}"></label><label>Storage warning (GB free)<input name="minFreeGb" type="number" value="${esc(settings.minFreeGb)}"></label><label>Storage warning (% free)<input name="minFreePercent" type="number" value="${esc(settings.minFreePercent)}"></label></div></section><section class="settings-group" id="requests-settings"><h2>Requests</h2><div class="form-grid two"><label>Movie quality profile<select name="movieQualityProfileId">${profiles.movies.map(p => `<option value="${p.id}" ${Number(settings.movieQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label><label>TV quality profile<select name="tvQualityProfileId">${profiles.tv.map(p => `<option value="${p.id}" ${Number(settings.tvQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>${settingToggle('autoSearch','Start searching after a request',settings.autoSearch)}${settingToggle('allowUserRefetch','Allow users to retry ordinary failed requests',settings.allowUserRefetch)}</section><section class="settings-group" id="notifications-settings"><h2>Email notifications</h2><p class="settings-copy">Save settings before sending a test. For Gmail, use smtp.gmail.com, port 465, implicit TLS, your full Gmail address, and a Google app password. Provisionarr stores the password on this server and never returns it to the browser.</p><div class="form-grid two"><label>SMTP host<input name="smtpHost" value="${esc(settings.smtpHost || '')}" placeholder="smtp.example.com"></label><label>Port<input name="smtpPort" type="number" value="${esc(settings.smtpPort || 587)}"></label><label>Username<input name="smtpUser" value="${esc(settings.smtpUser || '')}" autocomplete="off"></label><label>Password<input name="smtpPass" type="password" placeholder="${settings.smtpPasswordSet ? 'Saved; leave blank to keep' : 'SMTP password'}" autocomplete="new-password"></label><label>From address<input name="smtpFrom" value="${esc(settings.smtpFrom || '')}" placeholder="Provisionarr &lt;arr@example.com&gt;"></label></div>${settingToggle('smtpSecure','Use implicit TLS',settings.smtpSecure)}${settingToggle('notificationsEnabled','Enable notifications',settings.notificationsEnabled)}${settingToggle('notifyAvailable','When a request is ready',settings.notifyAvailable)}${settingToggle('notifyFailed','When a request needs attention',settings.notifyFailed)}${settingToggle('notifyDiskLow','When storage is low',settings.notifyDiskLow)}<button type="button" class="secondary" id="test-email">Send test email</button></section><button class="request-button save-settings" type="submit">Save settings</button></form><section class="settings-group" id="users-settings"><h2>Users</h2><p class="settings-copy">Each person has a separate account and request history. Link an Emby profile to use that person's watch history for recommendations.</p><div id="user-list" class="request-list">${users.map(user => `<article class="request-row user-admin-row"><div class="user-identity"><strong>${esc(user.displayName)}</strong><span>@${esc(user.username)}${user.email ? ` · ${esc(user.email)}` : ''}</span></div><label class="emby-link">Emby recommendation profile<select data-emby-user="${esc(user.id)}">${embyOptions(user)}</select></label><div class="user-actions"><button class="text-button" data-save-emby-user="${esc(user.id)}" type="button">Save profile</button>${user.role !== 'owner' ? `<button class="text-button danger" data-delete-user="${esc(user.id)}" type="button">Remove</button>` : '<b class="request-status">ADMIN</b>'}</div></article>`).join('')}</div><form id="user-form" class="form-grid two compact"><label>Username<input name="username" required></label><label>Display name<input name="displayName" required></label><label>Email<input name="email" type="email"></label><label>Temporary password<input name="password" type="password" minlength="10" required></label><button class="secondary" type="submit">Add user</button></form></section><section class="settings-group" id="security-settings"><h2>Security</h2><p class="settings-copy">Changing the administrator password signs out every active session for that account.</p><form id="password-form" class="form-grid two"><label>Current password<input name="currentPassword" type="password" required autocomplete="current-password"></label><label>New password<input name="newPassword" type="password" minlength="10" required autocomplete="new-password"></label><button class="secondary" type="submit">Change password</button></form></section></div></div>`;
     $('#requests-settings .form-grid').insertAdjacentHTML('beforeend', `<label>Active requests per user<input name="userActiveRequestLimit" type="number" min="1" max="20" value="${esc(settings.userActiveRequestLimit || 3)}"></label>`);
     $('#requests-settings').insertAdjacentHTML('beforeend', `${settingToggle('userAutoApprove','Automatically approve requests within each user allotment',settings.userAutoApprove)}${settingToggle('pauseRequestsWhenStorageLow','Pause user requests when storage is low',settings.pauseRequestsWhenStorageLow)}`);
     bindSettings(settings);
@@ -1001,14 +1288,20 @@ function setNav(name) {
 
 async function route() {
   routeGeneration += 1;
+  shelfCleanup();
   clearTimeout(routeTimer);
   const legacy = location.hash.match(/^#(general|requests-settings|notifications-settings|users-settings|security-settings)$/);
   if (legacy) { location.replace(`#\/settings?section=${legacy[1].replace('-settings','')}`); return; }
   const raw = location.hash.replace(/^#\//, '') || 'home';
   const [name, queryString] = raw.split('?');
   setNav(name);
-  if (bootstrap.adminConfigured && !bootstrap.authenticated && !['account','settings'].includes(name)) { location.hash = '#/account'; return renderAccount(); }
+  if (bootstrap.adminConfigured && !bootstrap.authenticated && !['account','settings'].includes(name)) { const returnTo=safeReturnHash(location.hash); location.hash=returnTo?`#/account?${new URLSearchParams({returnTo})}`:'#/account'; return renderAccount(); }
   const params = new URLSearchParams(queryString || '');
+  const titleRoute = name.match(/^title\/(movie|series)\/(tmdb|tvdb|emby|arr)\/([a-zA-Z0-9_-]+)$/);
+  if (titleRoute) return renderTitle(titleRoute[1],titleRoute[2],titleRoute[3],params);
+  const categoryRoute = name.match(/^discover\/(movie|series)\/(traktTrending|traktWatched|trending|newReleases|popular|topRated|inspired|catalog)$/);
+  if (categoryRoute) return renderDiscoverCategory(categoryRoute[1],categoryRoute[2],params);
+  document.title = bootstrap.appName || 'Provisionarr';
   if (name === 'search') return renderSearch(params.get('query') || '', params);
   if (name === 'library') return renderLibrary(params);
   if (name === 'requests') return renderRequests();
