@@ -9,6 +9,30 @@ const test = require('node:test');
 const {spawn} = require('node:child_process');
 const LOOPBACK_HOST = 'localhost';
 
+test('mixed title search retains an unmonitored Sonarr title and allows an optional movie filter', async t => {
+  const calls=[];
+  const show={id:74,tvdbId:248682,title:'New Girl',year:2011,monitored:false,statistics:{episodeCount:146,episodeFileCount:0}};
+  const upstream=http.createServer((req,res)=>{
+    calls.push(req.url);res.setHeader('content-type','application/json');
+    if(req.url.startsWith('/api/v3/series/lookup'))return res.end(JSON.stringify([show]));
+    if(req.url==='/api/v3/series')return res.end(JSON.stringify([show]));
+    if(req.url.startsWith('/api/v3/movie/lookup'))return res.end(JSON.stringify([{tmdbId:900,title:'New Girl',year:2020}]));
+    res.end('[]');
+  });
+  const port=await listen(upstream);t.after(()=>new Promise(resolve=>upstream.close(resolve)));
+  const fixture=await startProvisionarr(t,{SONARR_URL:`http://${LOOPBACK_HOST}:${port}`,RADARR_URL:`http://${LOOPBACK_HOST}:${port}`,SONARR_API_KEY:'fixture',RADARR_API_KEY:'fixture'});
+  const headers={cookie:fixture.cookie};
+  const mixed=await (await fetch(`${fixture.base}/api/search?q=New%20Girl&type=all`,{headers})).json();
+  assert.deepEqual(new Set(mixed.results.map(item=>item.mediaType)),new Set(['movie','series']));
+  const tv=mixed.results.find(item=>item.mediaType==='series');
+  assert.equal(tv.title,'New Girl');assert.equal(tv.availabilityLabel,'In Sonarr · unmonitored');
+  assert.match(tv.detailPath,/title\/series\//);
+  calls.length=0;
+  const movies=await (await fetch(`${fixture.base}/api/search?q=New%20Girl&type=movie`,{headers})).json();
+  assert.equal(movies.results.length,1);assert.equal(movies.results[0].mediaType,'movie');
+  assert.ok(!calls.some(endpoint=>endpoint.includes('/series')));
+});
+
 function passwordRecord(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   return {salt, hash:crypto.scryptSync(password, salt, 64).toString('hex')};

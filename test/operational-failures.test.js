@@ -219,6 +219,18 @@ test('session survives a process restart and remains bound to its user', async t
   assert.equal(sessionFile.includes(session.cookie.split('=')[1]), false);
 });
 
+test('appearance is validated, isolated per user, and survives account updates and restart', async t => {
+  const fixture=await startFixture(t),user=await login(fixture.base,'testarr'),owner=await login(fixture.base,'owner');
+  const save=(session,appearance)=>fetch(`${fixture.base}/api/account/appearance`,{method:'PUT',headers:{'content-type':'application/json',cookie:session.cookie,'x-csrf-token':session.csrf},body:JSON.stringify(appearance)});
+  const userAppearance={theme:'solarized',density:'compact',sidebar:'compact',poster:'small'},ownerAppearance={theme:'graphite',density:'comfortable',sidebar:'expanded',poster:'large'};
+  assert.equal((await save(user,userAppearance)).status,200);assert.equal((await save(owner,ownerAppearance)).status,200);
+  assert.equal((await save(user,{...userAppearance,theme:'unknown'})).status,400);assert.equal((await save(user,{...userAppearance,extra:true})).status,400);
+  const account=await fetch(`${fixture.base}/api/account`,{method:'PUT',headers:{'content-type':'application/json',cookie:user.cookie,'x-csrf-token':user.csrf},body:JSON.stringify({preferences:{notifications:false}})});assert.equal(account.status,200);assert.deepEqual((await account.json()).user.preferences.appearance,userAppearance);
+  await fixture.restart();
+  const userBootstrap=await (await fetch(`${fixture.base}/api/bootstrap`,{headers:{cookie:user.cookie}})).json(),ownerBootstrap=await (await fetch(`${fixture.base}/api/bootstrap`,{headers:{cookie:owner.cookie}})).json();
+  assert.deepEqual(userBootstrap.user.preferences.appearance,userAppearance);assert.deepEqual(ownerBootstrap.user.preferences.appearance,ownerAppearance);assert.notDeepEqual(userBootstrap.user.preferences.appearance,ownerBootstrap.user.preferences.appearance);
+});
+
 test('rate limiting is isolated between authenticated sessions', async t => {
   const fixture = await startFixture(t);
   const first = await login(fixture.base, 'owner');
@@ -298,7 +310,7 @@ test('ordinary account updates cannot change the owner-managed Emby profile mapp
   assert.equal(updated.preferences.embyUserId, 'owner-selected');
 });
 
-test('proposal confirmation enforces ordinary-user approval policy before ARR mutation', async t => {
+test('owner approval cannot turn unknown season scope into an unbounded search', async t => {
   const sonarrPort = await unusedPort();
   let mutationCount = 0;
   const sonarrHttp = require('node:http').createServer((request, response) => {
@@ -367,9 +379,10 @@ test('proposal confirmation enforces ordinary-user approval policy before ARR mu
   });
   assert.equal(approved.status, 200);
   const approvalResult = await approved.json();
-  assert.equal(approvalResult.accepted, true);
-  assert.equal(approvalResult.alreadyRequested, undefined);
-  assert.equal(mutationCount, 2);
+  assert.equal(approvalResult.accepted, false);
+  assert.equal(approvalResult.pendingApproval, true);
+  assert.equal(approvalResult.holdReason, 'quota_scope_unknown');
+  assert.equal(mutationCount, 0);
 });
 
 test('stale accepted requests are reconciled against the ARR library before duplicate suppression', async t => {
@@ -499,4 +512,42 @@ test('concurrent requests cannot exceed an ordinary user active-request allotmen
   const results = await Promise.all(responses.map(response => response.json()));
   assert.equal(results.filter(result => result.accepted).length, 1);
   assert.equal(results.filter(result => result.pendingApproval).length, 1);
+});
+
+test('quota settings preserve zero, per-user inheritance, and owner exemption', async t => {
+  const fixture=await startFixture(t,{}, {pauseRequestsWhenStorageLow:false,userActiveRequestLimit:5});
+  const owner=await login(fixture.base,'owner');
+  const update=await fetch(`${fixture.base}/api/admin/settings`,{method:'PUT',headers:{'content-type':'application/json',cookie:owner.cookie,'x-csrf-token':owner.csrf},body:JSON.stringify({userRequestLimitHourly:0,userRequestLimit12Hours:7,userRequestLimit24Hours:null})});
+  assert.equal(update.status,200);const settings=(await update.json()).settings;assert.equal(settings.userRequestLimitHourly,0);assert.equal(settings.userRequestLimit12Hours,7);assert.equal(settings.userRequestLimit24Hours,null);assert.equal(settings.userActiveRequestLimit,5);
+  const patch=await fetch(`${fixture.base}/api/admin/users/user/quota`,{method:'PATCH',headers:{'content-type':'application/json',cookie:owner.cookie,'x-csrf-token':owner.csrf},body:JSON.stringify({hourly:3,twelveHours:'inherit',twentyFourHours:null,active:4})});
+  assert.equal(patch.status,200);const changed=await patch.json();assert.deepEqual(changed.user.quota,{hourly:3,twentyFourHours:null,active:4});assert.equal(changed.quota.policy.windows.hourly.limit,3);assert.equal(changed.quota.policy.windows.twelveHours.limit,7);assert.equal(changed.quota.policy.windows.twentyFourHours.limit,null);assert.equal(changed.quota.policy.active.limit,4);
+  const users=await (await fetch(`${fixture.base}/api/admin/users`,{headers:{cookie:owner.cookie}})).json(),ownerRow=users.users.find(user=>user.id==='owner');assert.equal(ownerRow.quotaEffective.policy.ownerExempt,true);assert.equal(ownerRow.quotaEffective.policy.active.limit,null);
+});
+
+test('allowance requests deduplicate, notify once, and dispatch one linked movie after owner approval', async t => {
+  const radarrPort=await unusedPort();let mutations=0;
+  const radarr=require('node:http').createServer((request,response)=>{response.setHeader('content-type','application/json');const target=new URL(request.url,'http://fixture');if(target.pathname==='/api/v3/movie/lookup')return response.end('[{"title":"Allowance Movie","year":2026,"tmdbId":717}]');if(target.pathname==='/api/v3/movie'&&request.method==='GET')return response.end('[]');if(target.pathname==='/api/v3/queue')return response.end('{"records":[]}');if(target.pathname==='/api/v3/rootfolder')return response.end('[{"path":"/movies"}]');if(target.pathname==='/api/v3/qualityprofile')return response.end('[{"id":1,"name":"Any"}]');if(target.pathname==='/api/v3/movie'&&request.method==='POST'){mutations++;response.statusCode=201;return response.end('{"id":717}');}response.end('[]');});
+  await new Promise(resolve=>radarr.listen(radarrPort,'127.0.0.1',resolve));t.after(()=>radarr.close());
+  const fixture=await startFixture(t,{RADARR_URL:`http://127.0.0.1:${radarrPort}`},{pauseRequestsWhenStorageLow:false,userActiveRequestLimit:5,userRequestLimitHourly:0,userRequestLimit12Hours:null,userRequestLimit24Hours:0,notificationsEnabled:true});
+  const users=JSON.parse(fs.readFileSync(path.join(fixture.root,'users.json'),'utf8'));users.find(user=>user.id==='owner').email='owner@example.com';users.find(user=>user.id==='user').email='user@example.com';fs.writeFileSync(path.join(fixture.root,'users.json'),JSON.stringify(users));
+  const user=await login(fixture.base,'testarr'),search=await (await fetch(`${fixture.base}/api/search?q=Allowance%20Movie`,{headers:{cookie:user.cookie}})).json();
+  const heldResponse=await fetch(`${fixture.base}/api/requests`,{method:'POST',headers:{'content-type':'application/json',cookie:user.cookie,'x-csrf-token':user.csrf},body:JSON.stringify({mediaRef:search.results[0].mediaRef,idempotencyKey:'allowance-movie'})});assert.equal(heldResponse.status,202);const held=await heldResponse.json();assert.equal(held.holdReason,'quota_reached');assert.deepEqual(held.quota.blockedWindows,['hourly','twentyFourHours']);assert.equal(mutations,0);
+  const submit=()=>fetch(`${fixture.base}/api/allowance-requests`,{method:'POST',headers:{'content-type':'application/json',cookie:user.cookie,'x-csrf-token':user.csrf},body:JSON.stringify({requestedItems:1,reason:'Family movie night',requestId:held.requestId})});
+  const first=await submit();assert.equal(first.status,201);const allowance=(await first.json()).allowanceRequest;const repeated=await submit();assert.equal(repeated.status,200);assert.equal((await repeated.json()).deduplicated,true);
+  const notificationState=JSON.parse(fs.readFileSync(path.join(fixture.root,'notification-state.json'),'utf8'));assert.equal(notificationState.notifications.filter(item=>item.type==='allowance').length,1);assert.equal(notificationState.emailQueue.filter(item=>item.eventKey?.includes(allowance.id)).length,1);
+  const owner=await login(fixture.base,'owner'),queue=await (await fetch(`${fixture.base}/api/admin/allowance-requests?state=pending`,{headers:{cookie:owner.cookie}})).json();assert.equal(queue.requests.length,1);assert.equal(queue.requests[0].requester.id,'user');
+  const decisionBody={decision:'approve',approvedItems:1,windows:['hourly','twentyFourHours'],expiresAt:new Date(Date.now()+60*60*1000).toISOString(),revision:allowance.revision};
+  const decide=()=>fetch(`${fixture.base}/api/admin/allowance-requests/${allowance.id}/decision`,{method:'POST',headers:{'content-type':'application/json',cookie:owner.cookie,'x-csrf-token':owner.csrf},body:JSON.stringify(decisionBody)});
+  const decided=await decide();assert.equal(decided.status,200);const result=await decided.json();assert.equal(result.allowanceRequest.state,'approved');assert.equal(result.dispatch.started,true);assert.equal(mutations,1);
+  const replay=await decide();assert.equal(replay.status,200);assert.equal((await replay.json()).dispatch.attempted,false);assert.equal(mutations,1);
+  const quota=await (await fetch(`${fixture.base}/api/quota`,{headers:{cookie:user.cookie}})).json();assert.equal(quota.usage.windows.hourly.used,0);assert.equal(quota.usage.windows.hourly.grantCovered,1);
+});
+
+test('ordinary season requests monitor and search only fresh missing episode identities', async t => {
+  const sonarrPort=await unusedPort(),calls=[];let libraryReads=0;
+  const sonarr=require('node:http').createServer(async(request,response)=>{response.setHeader('content-type','application/json');const target=new URL(request.url,'http://fixture'),body=await new Promise(resolve=>{let value='';request.on('data',chunk=>value+=chunk);request.on('end',()=>resolve(value?JSON.parse(value):null));});calls.push({method:request.method,path:target.pathname,body});if(target.pathname==='/api/v3/series/lookup')return response.end('[{"id":20,"title":"Finite Show","year":2026,"tvdbId":808,"seasons":[{"seasonNumber":1,"statistics":{"totalEpisodeCount":4}}]}]');if(target.pathname==='/api/v3/series'&&request.method==='GET'){libraryReads++;return response.end(libraryReads===1?'[]':'[{"id":20,"title":"Finite Show","tvdbId":808,"seasons":[{"seasonNumber":1,"monitored":false}]}]');}if(target.pathname==='/api/v3/queue')return response.end('{"records":[]}');if(target.pathname==='/api/v3/episode'&&request.method==='GET')return response.end('[{"id":1,"seasonNumber":1,"episodeNumber":1,"hasFile":true,"monitored":true},{"id":2,"seasonNumber":1,"episodeNumber":2,"hasFile":false,"monitored":true},{"id":3,"seasonNumber":1,"episodeNumber":3,"hasFile":false,"monitored":false},{"id":4,"seasonNumber":1,"episodeNumber":4,"hasFile":false,"monitored":false}]');if(target.pathname==='/api/v3/episode/monitor'&&request.method==='PUT')return response.end('{}');if(target.pathname==='/api/v3/command'&&request.method==='POST'){response.statusCode=201;return response.end('{"id":9}');}response.end('[]');});
+  await new Promise(resolve=>sonarr.listen(sonarrPort,'127.0.0.1',resolve));t.after(()=>sonarr.close());
+  const fixture=await startFixture(t,{SONARR_URL:`http://127.0.0.1:${sonarrPort}`},{pauseRequestsWhenStorageLow:false,userActiveRequestLimit:5,userRequestLimitHourly:10,userRequestLimit12Hours:10,userRequestLimit24Hours:10}),user=await login(fixture.base,'testarr');
+  const search=await (await fetch(`${fixture.base}/api/search?q=Finite%20Show%20season%201`,{headers:{cookie:user.cookie}})).json();assert.ok(search.results?.[0],JSON.stringify(search));const response=await fetch(`${fixture.base}/api/requests`,{method:'POST',headers:{'content-type':'application/json',cookie:user.cookie,'x-csrf-token':user.csrf},body:JSON.stringify({mediaRef:search.results[0].mediaRef,idempotencyKey:'finite-season'})});assert.equal(response.status,201);const result=await response.json();assert.equal(result.quotaCost,2);assert.deepEqual(result.episodeIds,[3,4]);
+  assert.deepEqual(calls.find(call=>call.path==='/api/v3/episode/monitor')?.body,{episodeIds:[3,4],monitored:true});assert.deepEqual(calls.find(call=>call.path==='/api/v3/command'&&call.method==='POST')?.body,{name:'EpisodeSearch',episodeIds:[3,4]});assert.equal(calls.some(call=>call.path==='/api/v3/series/20'&&call.method==='PUT'),false);
 });

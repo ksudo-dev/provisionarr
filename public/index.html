@@ -8,6 +8,8 @@
   <title>Provisionarr</title>
   <link rel="icon" href="/brand/provisionarr-mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/appearance.css">
+  <link rel="stylesheet" href="/request-policy.css">
 </head>
 <body>
   <a class="skip-link" href="#page">Skip to content</a>
@@ -15,24 +17,44 @@
     <header class="topbar">
       <a class="brand" href="#/home" aria-label="Provisionarr home"><img src="/brand/provisionarr-mark.svg" alt=""><span id="brand-name">Provisionarr</span></a>
       <button id="mobile-menu" class="mobile-menu" type="button" aria-expanded="false" aria-controls="primary-nav">Menu</button>
-      <nav id="primary-nav" aria-label="Primary navigation">
-        <a data-route="home" data-audience="all" href="#/home">Home</a>
-        <a data-route="search" data-audience="all" href="#/search">Discover</a>
-        <a data-route="library" data-audience="all" href="#/library">Library</a>
-        <a data-route="requests" data-audience="all" href="#/requests">Requests</a>
-        <a data-route="notifications" data-audience="all" href="#/notifications">Notifications <span id="notification-count" class="nav-count" hidden>0</span></a>
-        <a data-route="account" data-audience="all" href="#/account">Account</a>
-        <span class="nav-divider" data-audience="owner" aria-hidden="true"></span>
-        <a data-route="admin" data-audience="owner" href="#/admin">Admin</a>
-        <a data-route="settings" data-audience="owner" href="#/settings">Settings</a>
-      </nav>
       <div class="health" aria-live="polite">
         <i id="health-dot" aria-hidden="true"></i>
         <span id="health-label">Checking</span>
         <button id="account" class="icon-button" type="button">Sign in</button>
       </div>
     </header>
-    <div id="page" tabindex="-1"></div>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Application navigation">
+        <nav id="primary-nav" aria-label="Primary navigation">
+          <a class="nav-appearance" data-route="account" data-audience="all" href="#/account?appearance=1"><span aria-hidden="true">✦</span>Appearance</a>
+          <div class="nav-group">
+            <span class="nav-group-label">Browse</span>
+            <a data-route="home" data-audience="all" href="#/home"><span aria-hidden="true">⌂</span>Home</a>
+            <a data-route="search" data-audience="all" href="#/search"><span aria-hidden="true">⌕</span>Discover</a>
+            <a data-route="library" data-audience="all" href="#/library"><span aria-hidden="true">▣</span>Library</a>
+          </div>
+          <div class="nav-group">
+            <span class="nav-group-label">Requests</span>
+            <a data-route="requests" data-audience="all" href="#/requests"><span aria-hidden="true">＋</span>Requests</a>
+            <a data-route="notifications" data-audience="all" href="#/notifications"><span aria-hidden="true">◌</span>Notifications <span id="notification-count" class="nav-count" hidden>0</span></a>
+          </div>
+          <div class="nav-group" data-audience="owner">
+            <span class="nav-group-label">Administration</span>
+            <a data-route="admin" data-audience="owner" href="#/admin"><span aria-hidden="true">▦</span>Dashboard</a>
+            <a data-route="downloads" data-audience="owner" href="#/downloads"><span aria-hidden="true">↓</span>Downloads</a>
+            <a data-route="activity" data-audience="owner" href="#/activity"><span aria-hidden="true">◷</span>Activity</a>
+            <a data-route="status" data-audience="owner" href="#/status"><span aria-hidden="true">●</span>System status</a>
+            <a data-route="logs" data-audience="owner" href="#/logs"><span aria-hidden="true">≡</span>Audit log</a>
+            <a data-route="settings" data-audience="owner" href="#/settings"><span aria-hidden="true">⚙</span>Settings</a>
+            <a data-route="guided-setup" data-audience="owner" href="#/guided-setup"><span aria-hidden="true">✓</span>Guided setup</a>
+          </div>
+          <div class="nav-footer">
+            <a data-route="account" data-audience="all" href="#/account"><span aria-hidden="true">○</span>Account</a>
+          </div>
+        </nav>
+      </aside>
+      <div id="page" tabindex="-1"></div>
+    </div>
     <footer><span>Provisionarr</span><span>Privately operated by your system administrator</span></footer>
   </main>
 
@@ -45,6 +67,8 @@
     <div id="confirm-body"></div>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/appearance.js"></script>
+  <script src="/request-policy.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

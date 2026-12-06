@@ -12,7 +12,28 @@ let guidedSetupState = {step:1, values:{}, inventory:null};
 let discoverQuery = '';
 let discoverLoad = 0;
 let shelfCleanup = () => {};
+let sessionRedirecting = false;
 const guidedSetupCompletionKey = 'provisionarr-guided-setup-complete';
+
+function recoverExpiredSession() {
+  if (sessionRedirecting) return;
+  sessionRedirecting = true;
+  const params = new URLSearchParams(location.hash.split('?')[1] || '');
+  const returnTo = safeReturnHash(location.hash) || safeReturnHash(params.get('returnTo'));
+  bootstrap = {...bootstrap, authenticated:false, ownerAuthenticated:false, csrf:null, user:null};
+  healthCache = null;
+  activeItem = null;
+  shelfCleanup();
+  clearTimeout(routeTimer);
+  $$('dialog[open]').forEach(dialog => dialog.close());
+  $('#page').textContent = 'Your session ended. Redirecting to sign in…';
+  $('#account').textContent = 'Sign in';
+  setNavVisibility();
+  const loginHash = `#/account?${new URLSearchParams({expired:'1', ...(returnTo ? {returnTo} : {})})}`;
+  // Reload discards pending renders and actions from the expired session.
+  history.replaceState(null, '', loginHash);
+  location.reload();
+}
 
 async function api(path, options = {}) {
   const headers = {...(options.body ? {'content-type':'application/json'} : {}), ...(options.headers || {})};
@@ -20,7 +41,7 @@ async function api(path, options = {}) {
   const response = await fetch(path, {...options, headers});
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401) showToast('Sign in to continue.');
+    if (response.status === 401 && path !== '/api/auth/login') recoverExpiredSession();
     const error = new Error(data.error || `Request failed (${response.status})`);
     error.status = response.status;
     error.code = data.code || '';
@@ -69,6 +90,7 @@ function ownerOnly(path) {
 async function loadBootstrap() {
   bootstrap = await api('/api/bootstrap');
   bootstrap.ownerAuthenticated = Boolean(bootstrap.authenticated && bootstrap.user?.role === 'owner');
+  window.ProvisionarrAppearance?.syncUser(bootstrap.authenticated ? bootstrap.user : null, api);
   document.title = bootstrap.appName || 'Provisionarr';
   $('#brand-name').textContent = bootstrap.appName || 'Provisionarr';
   const accountLabel = bootstrap.authenticated ? (bootstrap.user.displayName || bootstrap.user.username) : 'Sign in';
@@ -93,13 +115,14 @@ function setNavVisibility() {
   const routeName = (location.hash.match(/^#\/([^?]+)/) || [,'home'])[1];
   let current = routeName.startsWith('title/') ? safeBrowseHash(new URLSearchParams(location.hash.split('?')[1] || '').get('from')).slice(2).split('?')[0] : routeName;
   if (current.startsWith('discover/')) current = 'home';
-  $$('[data-route]').forEach(link => link.classList.toggle('active', link.dataset.route === current));
+  if (current === 'account' && new URLSearchParams(location.hash.split('?')[1] || '').get('appearance') === '1') current = 'appearance';
+  $$('[data-route]').forEach(link => { const selected=link.dataset.route === current;link.classList.toggle('active',selected);if(selected)link.setAttribute('aria-current','page');else link.removeAttribute?.('aria-current'); });
   const active=$(`[data-route="${current}"]`),menu=$('#mobile-menu');
-  if(menu&&active){const label=active.textContent.trim();menu.textContent=`Menu · ${label}`;menu.setAttribute('aria-label',`Open navigation menu; current section ${label}`);}
+  if(menu&&active){const label=active.getAttribute?.('aria-label') || active.textContent.trim();menu.textContent=`Menu · ${label}`;menu.setAttribute('aria-label',`Open navigation menu; current section ${label}`);}
 }
 
 function poster(item, className = '', options = {}) {
-  const availability=item.availability==='library_or_monitored'?'In library':item.availability==='can_request'?'Request':'View';
+  const availability=item.availabilityLabel || (item.availability==='library_or_monitored'?'In library':item.availability==='can_request'?'Request':'View');
   const releaseLabel=item.releaseDate ? new Date(item.releaseDate).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}) : (item.year || 'Unknown release date');
   const rating=item.rating!==null&&item.rating!==undefined&&String(item.rating).trim()!==''&&Number.isFinite(Number(item.rating))?`Rating ${Number(item.rating).toFixed(1)}`:'';
   const metadata=options.libraryRating ? [releaseLabel,rating].filter(Boolean).join(' · ') : (item.reason || releaseLabel);
@@ -202,7 +225,7 @@ function rankSearchResults(results, raw) {
     if (item.serviceId === 'sonarr' && intent.season) score += 5;
     return {...item, searchScore:score, exactTitle:title===wanted, requestedSeason:intent.season};
   }).filter(item => item.searchScore >= Math.max(18, tokens.length * 8)).sort((a,b) => b.searchScore - a.searchScore);
-  return (ranked.some(item=>item.exactTitle)?ranked.filter(item=>item.exactTitle):ranked).slice(0,24);
+  return ranked;
 }
 
 function titlePath(item) {
@@ -218,7 +241,7 @@ function safeBrowseHash(value) {
 }
 
 function safeReturnHash(value) {
-  return typeof value === 'string' && value.length <= 8192 && /^#\/(?:title\/(?:movie|series)\/(?:tmdb|tvdb|emby|arr)\/[a-zA-Z0-9_-]+|discover\/(?:movie|series)\/(?:traktTrending|traktWatched|trending|newReleases|popular|topRated|inspired|catalog))(?:\?[^#]*)?$/.test(value) ? value : '';
+  return typeof value === 'string' && value.length <= 8192 && /^#\/(?:home|search|library|requests|notifications|help|admin|settings|guided-setup|downloads|activity|status|logs|title\/(?:movie|series)\/(?:tmdb|tvdb|emby|arr)\/[a-zA-Z0-9_-]+|discover\/(?:movie|series)\/(?:traktTrending|traktWatched|trending|newReleases|popular|topRated|inspired|catalog))(?:\?[^#]*)?$/.test(value) ? value : '';
 }
 
 function openDetails(item) {
@@ -344,7 +367,7 @@ function showProposal(proposal) {
 function catalogControls({type='movie',upcoming=false,library=false,sort='title'}={}) {
   const contexts=library
     ? `<option value="movie" ${type==='movie'?'selected':''}>Movies</option><option value="series" ${type==='series'?'selected':''}>TV</option>`
-    : `<option value="movie" ${type==='movie'?'selected':''}>Movies</option><option value="series" ${type==='series'?'selected':''}>TV</option><option value="library">Library</option>`;
+    : `<option value="all" ${type==='all'?'selected':''}>Movies &amp; TV</option><option value="movie" ${type==='movie'?'selected':''}>Movies</option><option value="series" ${type==='series'?'selected':''}>TV</option><option value="library">Library</option>`;
   return `<div class="catalog-controls"><label>Browse<select id="catalog-context">${contexts}</select></label>${library?`<label>Sort<select id="catalog-sort"><option value="title" ${sort==='title'?'selected':''}>Title</option><option value="dateAdded" ${sort==='dateAdded'?'selected':''}>Date added</option><option value="releaseYear" ${sort==='releaseYear'?'selected':''}>Release year</option><option value="rating" ${sort==='rating'?'selected':''}>Rating</option></select></label>`:`<label class="catalog-upcoming"><input id="catalog-upcoming" type="checkbox" ${upcoming?'checked':''}> Include upcoming</label>`}</div>`;
 }
 function bindCatalogControls({type='movie',upcoming=false,library=false,sort='title',query='',discover=false}={}) {
@@ -506,7 +529,7 @@ async function renderHome(params = new URLSearchParams()) {
   if (params.get('upcoming') === '1') state.set('upcoming','1');
   discoverQuery = state.toString();
   $('#page').innerHTML = `<section class="discover-page"><header class="discover-toolbar"><h1>Discover</h1><label class="discover-type"><span class="sr-only">Browse media type</span><select id="catalog-context"><option value="movie" ${type === 'movie' ? 'selected' : ''}>Movies</option><option value="series" ${type === 'series' ? 'selected' : ''}>TV shows</option></select></label>${searchBox()}<div class="discover-filters"><label>Region<select id="discover-region" disabled><option>${esc(state.get('region'))}</option></select></label><label>Provider<select id="discover-provider" disabled><option>Loading services…</option></select></label><label>Genre<select id="discover-genre" disabled><option>Loading genres…</option></select></label></div><button class="secondary discover-refresh" id="discover-refresh" type="button">↻ Refresh</button></header><div class="discover-status"><label class="catalog-upcoming"><input id="catalog-upcoming" type="checkbox" ${state.has('upcoming') ? 'checked' : ''}> Include upcoming</label><span id="discover-library-status">Checking library availability…</span><span id="discover-freshness"></span></div><p class="discover-notice" id="discover-provider-status" role="status" hidden></p><div id="discover-catalog" class="discover-catalog" aria-busy="true"><div class="discover-loading" role="status">Finding your next watch…</div></div><footer class="discover-attribution" id="discover-attribution"></footer></section>`;
-  bindSearch({type,upcoming:state.has('upcoming')});
+  bindSearch({upcoming:state.has('upcoming')});
   const navigate = () => { discoverQuery = state.toString(); location.hash = `#/home?${state}`; };
   $('#catalog-context').onchange = event => { state.set('type',event.target.value); state.delete('genre'); navigate(); };
   $('#catalog-upcoming').onchange = event => { if (event.target.checked) state.set('upcoming','1'); else state.delete('upcoming'); navigate(); };
@@ -580,7 +603,7 @@ async function renderHome(params = new URLSearchParams()) {
 
 async function renderSearch(query = '', params = new URLSearchParams()) {
   const generation=routeGeneration;
-  const type=['movie','series'].includes(params.get('type'))?params.get('type'):'movie',upcoming=params.get('upcoming')==='1',page=Math.max(1,Number(params.get('page'))||1);
+  const type=['movie','series'].includes(params.get('type'))?params.get('type'):'all',upcoming=params.get('upcoming')==='1',page=Math.max(1,Number(params.get('page'))||1);
   const intent = searchIntent(query);
   $('#page').innerHTML = `<section class="page-heading"><div><small>DISCOVER</small><h1>Find something to watch</h1><p>Search by title. Add a season when you want a specific season of a show.</p></div>${searchBox({type,upcoming})}</section>${catalogControls({type,upcoming})}<section class="section"><div class="section-title"><h2>${query ? `Closest matches for “${esc(query)}”` : 'Search results'}</h2></div><p class="search-note">${intent.season ? `Season ${intent.season} is used to find the show. The connected service applies its normal request defaults.` : 'Only close title matches are shown so unrelated results stay out of the way.'}</p><div id="search-categories"><div class="empty">Type a title above to begin.</div></div><div id="search-pagination" class="catalog-pagination"></div></section>`;
   bindSearch({type,upcoming}); bindCatalogControls({type,upcoming,query});
@@ -602,14 +625,7 @@ function loginPanel(message = 'Use the account created by the system administrat
 }
 
 async function ownerLandingHash() {
-  if (!bootstrap.ownerAuthenticated) return '#/home';
-  try {
-    const inventory=await api('/api/admin/orchestration/inventory');
-    const acknowledged=localStorage.getItem(guidedSetupCompletionKey)==='true';
-    return guidedReadiness(inventory).ready && acknowledged ? '#/home' : '#/guided-setup';
-  } catch {
-    return '#/guided-setup';
-  }
+  return bootstrap.ownerAuthenticated ? '#/admin' : '#/home';
 }
 
 function bindLogin() {
@@ -632,6 +648,8 @@ async function renderRequests() {
   const generation=routeGeneration;
   $('#page').innerHTML = `<section class="page-heading"><div><small>YOUR REQUESTS</small><h1>From request to ready.</h1><p>A simple view of what is waiting, downloading, importing, and ready to watch.</p></div><a class="primary" href="#/search">Request something</a></section><section id="request-summary" class="request-summary"></section><section id="request-list" class="request-list"><div class="empty">Loading…</div></section>`;
   if (!bootstrap.authenticated) { $('#request-list').innerHTML = loginPanel('Sign in to see your requests.'); bindLogin(); return; }
+  $('#request-summary').insertAdjacentHTML('afterend', '<section id="request-policy"></section>');
+  if (bootstrap.ownerAuthenticated) $('#request-list').insertAdjacentHTML('beforebegin', '<section aria-labelledby="allowance-queue-title"><h2 id="allowance-queue-title">Allowance requests</h2><div id="allowance-queue" class="request-policy-queue"></div></section>');
   try {
     const data = await api('/api/requests');
     if(generation!==routeGeneration)return;
@@ -641,10 +659,14 @@ async function renderRequests() {
       const failed = ['failed','error'].includes(String(item.displayStatus || '').toLowerCase());
       const pending = item.displayStatus === 'pending_approval' || item.status === 'pending_approval';
       const stage=Math.max(0,Number(item.stage||0));
-      return `<article class="request-row ${failed ? 'needs-attention' : ''}"><div class="request-copy"><strong>${esc(item.title)}${item.requestedSeason ? ` · Season ${esc(item.requestedSeason)}` : ''}</strong><span>${new Date(item.createdAt).toLocaleString()}${bootstrap.ownerAuthenticated && item.service ? ` · ${esc(item.service)}` : ''}${bootstrap.ownerAuthenticated && item.requestedByName ? ` · ${esc(item.requestedByName)}` : ''}</span><div class="request-steps" aria-label="Request progress"><i class="${stage>=1?'done':''}">Requested</i><i class="${stage>=2?'done':''}">Searching</i><i class="${stage>=3?'done':''}">Downloading</i><i class="${stage>=4?'done':''}">Importing</i><i class="${stage>=5?'done':''}">Ready</i></div>${item.progress>0&&item.progress<100?`<div class="progress"><i style="width:${Number(item.progress)}%"></i></div>`:''}${failed ? `<p class="request-help">${friendlyFailure()}</p>` : ''}${pending && !bootstrap.ownerAuthenticated ? '<p class="request-help">Storage or your request allotment requires system administrator approval.</p>' : ''}</div><div class="request-row-actions"><b class="request-status ${esc(item.displayStatus || 'requested')}">${esc(friendlyStatus(item.displayStatus))}</b>${pending && bootstrap.ownerAuthenticated ? `<button class="request-button compact-button" data-approve-request="${esc(item.id)}" type="button">Download now</button>` : ''}${pending?`<button class="text-button" data-cancel-request="${esc(item.id)}" type="button">Cancel request</button>`:''}</div></article>`;
+      return `<article class="request-row ${failed ? 'needs-attention' : ''}"><div class="request-copy"><strong>${esc(item.title)}${item.requestedSeason ? ` · Season ${esc(item.requestedSeason)}` : ''}</strong><span>${new Date(item.createdAt).toLocaleString()}${bootstrap.ownerAuthenticated && item.service ? ` · ${esc(item.service)}` : ''}${bootstrap.ownerAuthenticated && item.requestedByName ? ` · ${esc(item.requestedByName)}` : ''}</span><div class="request-steps" aria-label="Request progress"><i class="${stage>=1?'done':''}">Requested</i><i class="${stage>=2?'done':''}">Searching</i><i class="${stage>=3?'done':''}">Downloading</i><i class="${stage>=4?'done':''}">Importing</i><i class="${stage>=5?'done':''}">Ready</i></div>${item.progress>0&&item.progress<100?`<div class="progress"><i style="width:${Number(item.progress)}%"></i></div>`:''}${failed ? `<p class="request-help">${friendlyFailure()}</p>` : ''}${pending && !bootstrap.ownerAuthenticated ? '<p class="request-help">Storage or your request allotment requires system administrator approval.</p>' : ''}</div><div class="request-row-actions"><b class="request-status ${esc(item.displayStatus || 'requested')}">${esc(friendlyStatus(item.displayStatus))}</b>${pending && bootstrap.ownerAuthenticated ? `<button class="request-button compact-button" data-approve-request="${esc(item.id)}" type="button">Approve quota override</button>` : ''}${pending?`<button class="text-button" data-cancel-request="${esc(item.id)}" type="button">Cancel request</button>`:''}</div></article>`;
     }).join('') : '<div class="empty">No requests yet. Search for something you want to watch.</div>';
-    $$('[data-approve-request]').forEach(button => button.onclick = async () => { button.disabled=true;try{const result=await api(`/api/admin/requests/${encodeURIComponent(button.dataset.approveRequest)}/approve`,{method:'POST',body:'{}'});showToast(result.message||'Request approved.');renderRequests();}catch(error){button.disabled=false;showToast(error.message);}});
+    $$('[data-approve-request]').forEach(button => button.onclick = async () => { if(!confirm("Approve this held request with an explicit rolling-limit override? Storage and active-request checks still apply."))return;button.disabled=true;try{const result=await api(`/api/admin/requests/${encodeURIComponent(button.dataset.approveRequest)}/approve`,{method:'POST',body:'{}'});showToast(result.message||'Request approved.');renderRequests();}catch(error){button.disabled=false;showToast(error.message);}});
     $$('[data-cancel-request]').forEach(button => button.onclick = async () => { if(!confirm('Cancel this waiting request?'))return;button.disabled=true;try{await api(`/api/requests/${encodeURIComponent(button.dataset.cancelRequest)}`,{method:'DELETE',body:'{}'});showToast('Request cancelled.');renderRequests();}catch(error){button.disabled=false;showToast(error.message);}});
+    await Promise.all([
+      window.ProvisionarrRequestPolicy?.renderRequester({api,container:$('#request-policy'),requests:data.requests,showToast,onChanged:renderRequests}),
+      bootstrap.ownerAuthenticated ? window.ProvisionarrRequestPolicy?.renderOwnerQueue({api,container:$('#allowance-queue'),showToast,onChanged:renderRequests}) : null
+    ]);
   } catch (error) { if(generation!==routeGeneration)return;$('#request-list').innerHTML = errorPanel(error.message,'#/requests');bindRetry(); }
 }
 
@@ -666,7 +688,7 @@ function profileImage(file) {
 }
 
 function renderAccount() {
-  if (!bootstrap.authenticated) { $('#page').innerHTML = `<section class="page-heading"><div><small>PRIVATE ACCESS</small><h1>Account</h1><p>Sign in to request media and keep your own request history.</p></div></section>${loginPanel()}`; bindLogin(); return; }
+  if (!bootstrap.authenticated) { const expired=new URLSearchParams(location.hash.split('?')[1] || '').get('expired')==='1'; $('#page').innerHTML = `<section class="page-heading"><div><small>PRIVATE ACCESS</small><h1>Account</h1><p>Sign in to request media and keep your own request history.</p></div></section>${loginPanel(expired ? 'Your session ended. Sign in again to continue.' : undefined)}`; bindLogin(); return; }
   $('#page').innerHTML = `<section class="page-heading"><div><small>ACCOUNT</small><h1>Your account</h1><p>Manage your name, email, and notifications.</p></div></section>${accountForm()}`;
   let avatar=bootstrap.user.avatar||'';
   const initials=(bootstrap.user.displayName||bootstrap.user.username||'?').trim().split(/\s+/).slice(0,2).map(part=>part[0]).join('').toUpperCase();
@@ -683,6 +705,8 @@ function renderAccount() {
     catch (error) { showToast(error.message); }
   };
   $('#logout').onclick = logout;
+  window.ProvisionarrAppearance?.mountAccount($('#page'));
+  if (new URLSearchParams(location.hash.split('?')[1] || '').get('appearance') === '1') requestAnimationFrame(() => $('#account-appearance-settings')?.scrollIntoView({block:'start'}));
 }
 
 async function renderLibrary(params = new URLSearchParams()) {
@@ -697,6 +721,10 @@ async function renderLibrary(params = new URLSearchParams()) {
     $('#library-pagination').innerHTML=data.totalPages>1?`<span>Page ${data.page} of ${data.totalPages}</span>${page>1?`<a class="secondary" href="#/library?type=${type}&sort=${sort}&page=${page-1}">Previous</a>`:''}${data.hasMore?`<a class="secondary" href="#/library?type=${type}&sort=${sort}&page=${page+1}">Next</a>`:''}`:'';
     bindPosters();
   } catch (error) { if(generation!==routeGeneration)return;$('#library-grid').innerHTML = errorPanel(error.message,'#/library');bindRetry(); }
+}
+
+function renderHelp() {
+  $('#page').innerHTML = `<section class="page-heading"><div><small>HELP &amp; CONTACT</small><h1>Using Provisionarr</h1><p>Find something to watch, request what is missing, and follow its progress.</p></div></section><div class="help-grid"><section class="settings-group"><h2>Find and request a title</h2><ol><li>Use <a href="#/search">Discover search</a> to search movies and TV together. Use the type filter if you want to narrow the results.</li><li>Open a title to see its details and availability. For a show, choose the season you want.</li><li>Review the request before confirming it. Check <a href="#/requests">Requests</a> for progress instead of submitting it repeatedly.</li><li>When it is ready, watch it in Emby. <a href="#/library">Library</a> shows titles already in Emby.</li></ol></section><section class="settings-group"><h2>Limits and extra allowance</h2><p>One movie counts as one item. Each missing episode in a requested season counts as one item. A season can therefore use several items.</p><p>Your Requests page shows your limits for the past hour, 12 hours, and 24 hours. These are rolling windows, not midnight resets. Active requests have a separate cap.</p><p>If you need extra allowance, use <strong>Ask for an allowance</strong> on Requests and add a short reason. The administrator receives the request and may approve all, part, or none of it. Approval does not guarantee a download is available or override a storage hold.</p></section><section class="settings-group"><h2>Updates and appearance</h2><p>Use <a href="#/notifications">Notifications</a> for request updates. Check your email address and notification preference in <a href="#/account">Account</a>.</p><p>Download emails concern your own requests initiated through Provisionarr. Downloads initiated elsewhere do not subscribe you to updates. The administrator separately receives failure and service alerts.</p><p>Use <strong>Appearance</strong> at the top of the sidebar to choose your palette, sidebar layout, density, and poster size. These preferences belong to your account and follow you when you sign in again.</p></section><section class="settings-group"><h2>When to contact the administrator</h2><p><strong>Text the system administrator using the number you already have.</strong></p><ul><li>Contact them if you cannot sign in, a request reports a failure, the wrong title or season arrived, playback fails, or a page keeps showing an error.</li><li>Include the title, season or episode if relevant, what you tried, the approximate time, and the exact error. A screenshot helps; keep passwords and other people's information out of it.</li><li>Queued, searching, importing, or waiting for approval can be normal. Check Requests first. Use the allowance form for extra quota instead of making duplicate requests.</li><li>If progress seems stuck or you are unsure what a message means, send the request details. Availability depends on the connected services; there is no guaranteed completion time.</li></ul></section></div>`;
 }
 
 async function renderNotifications() {
@@ -716,24 +744,10 @@ const bytes = value => { let n = Number(value || 0), unit = 0; const units = ['B
 const eta = value => { const seconds = Number(value || 0); if (!seconds || seconds > 315360000) return 'Not available'; const h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60); return h ? `${h}h ${m}m` : m ? `${m}m` : '<1m'; };
 const metric = (value, suffix = '') => value == null ? 'Not reported' : `${value}${suffix}`;
 
-function adminNavigation(active) {
-  const links = [
-    ['admin','Overview'],
-    ['guided-setup','Guided setup'],
-    ['downloads','Downloads'],
-    ['requests','Requests'],
-    ['activity','History'],
-    ['status','Services'],
-    ['logs','Audit log'],
-    ['settings','Settings']
-  ];
-  return `<aside class="admin-side"><small>MANAGEMENT PLANE</small>${links.map(([route,label])=>`<a class="${active===route?'active':''}" href="#/${route}">${label}</a>`).join('')}</aside>`;
-}
-
 async function renderAdmin() {
   if (!ownerOnly()) return;
   const generation=routeGeneration;
-  $('#page').innerHTML = `<div class="admin-shell">${adminNavigation('admin')}<div class="admin-main"><section class="page-heading admin-heading"><div><small>SYSTEM ADMINISTRATOR</small><h1>Your media stack, at a glance.</h1><p>Start with what needs attention. Everything else is translated into plain language.</p></div><button class="secondary" id="admin-refresh" type="button">Refresh</button></section><section id="admin-summary" class="admin-summary"><div class="empty">Checking services…</div></section></div></div>`;
+  $('#page').innerHTML = `<div class="admin-shell"><div class="admin-main"><section class="page-heading admin-heading"><div><small>SYSTEM ADMINISTRATOR</small><h1>Your media stack, at a glance.</h1><p>Start with what needs attention. Everything else is translated into plain language.</p></div><button class="secondary" id="admin-refresh" type="button">Refresh</button></section><section id="admin-summary" class="admin-summary"><div class="empty">Checking services…</div></section></div></div>`;
   $('#admin-refresh').onclick = renderAdmin;
   try {
     const overview = await api('/api/admin/overview');
@@ -1117,7 +1131,7 @@ async function renderGuidedSetup() {
   if (!ownerOnly()) return;
   const generation=routeGeneration;
   const modeLabel=bootstrap.setupMode==='managed'?'Managed stack':bootstrap.setupMode==='existing'?'Existing stack':'';
-  $('#page').innerHTML=`<div class="admin-shell">${adminNavigation('guided-setup')}<div class="admin-main guided-main"><section class="page-heading admin-heading"><div><small>GUIDED ARR SETUP</small><h1>Set up the media stack.</h1><p>Connect Sonarr, Radarr, qBittorrent, and Prowlarr with plain-language steps and a review before every write.</p></div><div class="guided-heading-actions">${modeLabel?`<span>${esc(modeLabel)}</span><button class="secondary" id="guided-change-mode" type="button">Change setup mode</button>`:''}<button class="secondary" id="refresh-orchestration" type="button">Refresh</button></div></section><ol id="orchestration-steps" class="orchestration-steps guided-steps" aria-label="Setup progress"><li class="active"><span class="step-number">1</span><span>Connect services</span></li></ol><section id="orchestration-content" class="orchestration-content"><div class="empty">Reading the media stack safely…</div></section></div></div>`;
+  $('#page').innerHTML=`<div class="admin-shell"><div class="admin-main guided-main"><section class="page-heading admin-heading"><div><small>GUIDED ARR SETUP</small><h1>Set up the media stack.</h1><p>Connect Sonarr, Radarr, qBittorrent, and Prowlarr with plain-language steps and a review before every write.</p></div><div class="guided-heading-actions">${modeLabel?`<span>${esc(modeLabel)}</span><button class="secondary" id="guided-change-mode" type="button">Change setup mode</button>`:''}<button class="secondary" id="refresh-orchestration" type="button">Refresh</button></div></section><ol id="orchestration-steps" class="orchestration-steps guided-steps" aria-label="Setup progress"><li class="active"><span class="step-number">1</span><span>Connect services</span></li></ol><section id="orchestration-content" class="orchestration-content"><div class="empty">Reading the media stack safely…</div></section></div></div>`;
   $('#refresh-orchestration').onclick=renderGuidedSetup;
   const changeMode=$('#guided-change-mode');if(changeMode)changeMode.onclick=()=>{bootstrap.setupMode='';renderGuidedSetup();};
   if(!bootstrap.setupMode){
@@ -1240,11 +1254,15 @@ async function renderSettings(section = 'general') {
   try {
     const [{settings, profiles, embyUsers = []}, {users}] = await Promise.all([api('/api/admin/settings'), api('/api/admin/users')]);
     const embyOptions = user => `<option value="">Use the shared library</option>${embyUsers.map(profile => `<option value="${esc(profile.id)}" ${user.preferences?.embyUserId === profile.id ? 'selected' : ''}>${esc(profile.name)}</option>`).join('')}`;
-    $('#page').innerHTML = `<section class="page-heading"><div><small>OWNER-ONLY</small><h1>Settings</h1><p>Control request limits, storage warnings, notifications, users, and account security.</p></div></section><div class="settings-layout"><nav class="settings-nav" aria-label="Settings sections"><a href="#/settings?section=general">General</a><a href="#/settings?section=requests">Requests</a><a href="#/settings?section=notifications">Notifications</a><a href="#/settings?section=users">Users</a><a href="#/settings?section=security">Security</a></nav><div><form id="settings-form"><section class="settings-group" id="general"><h2>General</h2><p class="settings-copy">Provisionarr applies these choices through the connected ARR services.</p><div class="form-grid two"><label>Application name<input name="appName" value="${esc(settings.appName)}"></label><label>Discovery items per rail<input name="discoveryLimit" type="number" min="4" max="24" value="${esc(settings.discoveryLimit)}"></label><label>Storage warning (GB free)<input name="minFreeGb" type="number" value="${esc(settings.minFreeGb)}"></label><label>Storage warning (% free)<input name="minFreePercent" type="number" value="${esc(settings.minFreePercent)}"></label></div></section><section class="settings-group" id="requests-settings"><h2>Requests</h2><div class="form-grid two"><label>Movie quality profile<select name="movieQualityProfileId">${profiles.movies.map(p => `<option value="${p.id}" ${Number(settings.movieQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label><label>TV quality profile<select name="tvQualityProfileId">${profiles.tv.map(p => `<option value="${p.id}" ${Number(settings.tvQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>${settingToggle('autoSearch','Start searching after a request',settings.autoSearch)}${settingToggle('allowUserRefetch','Allow users to retry ordinary failed requests',settings.allowUserRefetch)}</section><section class="settings-group" id="notifications-settings"><h2>Email notifications</h2><p class="settings-copy">Save settings before sending a test. For Gmail, use smtp.gmail.com, port 465, implicit TLS, your full Gmail address, and a Google app password. Provisionarr stores the password on this server and never returns it to the browser.</p><div class="form-grid two"><label>SMTP host<input name="smtpHost" value="${esc(settings.smtpHost || '')}" placeholder="smtp.example.com"></label><label>Port<input name="smtpPort" type="number" value="${esc(settings.smtpPort || 587)}"></label><label>Username<input name="smtpUser" value="${esc(settings.smtpUser || '')}" autocomplete="off"></label><label>Password<input name="smtpPass" type="password" placeholder="${settings.smtpPasswordSet ? 'Saved; leave blank to keep' : 'SMTP password'}" autocomplete="new-password"></label><label>From address<input name="smtpFrom" value="${esc(settings.smtpFrom || '')}" placeholder="Provisionarr &lt;arr@example.com&gt;"></label></div>${settingToggle('smtpSecure','Use implicit TLS',settings.smtpSecure)}${settingToggle('notificationsEnabled','Enable notifications',settings.notificationsEnabled)}${settingToggle('notifyAvailable','When a request is ready',settings.notifyAvailable)}${settingToggle('notifyFailed','When a request needs attention',settings.notifyFailed)}${settingToggle('notifyDiskLow','When storage is low',settings.notifyDiskLow)}<button type="button" class="secondary" id="test-email">Send test email</button></section><button class="request-button save-settings" type="submit">Save settings</button></form><section class="settings-group" id="users-settings"><h2>Users</h2><p class="settings-copy">Each person has a separate account and request history. Link an Emby profile to use that person's watch history for recommendations.</p><div id="user-list" class="request-list">${users.map(user => `<article class="request-row user-admin-row"><div class="user-identity"><strong>${esc(user.displayName)}</strong><span>@${esc(user.username)}${user.email ? ` · ${esc(user.email)}` : ''}</span></div><label class="emby-link">Emby recommendation profile<select data-emby-user="${esc(user.id)}">${embyOptions(user)}</select></label><div class="user-actions"><button class="text-button" data-save-emby-user="${esc(user.id)}" type="button">Save profile</button>${user.role !== 'owner' ? `<button class="text-button danger" data-delete-user="${esc(user.id)}" type="button">Remove</button>` : '<b class="request-status">ADMIN</b>'}</div></article>`).join('')}</div><form id="user-form" class="form-grid two compact"><label>Username<input name="username" required></label><label>Display name<input name="displayName" required></label><label>Email<input name="email" type="email"></label><label>Temporary password<input name="password" type="password" minlength="10" required></label><button class="secondary" type="submit">Add user</button></form></section><section class="settings-group" id="security-settings"><h2>Security</h2><p class="settings-copy">Changing the administrator password signs out every active session for that account.</p><form id="password-form" class="form-grid two"><label>Current password<input name="currentPassword" type="password" required autocomplete="current-password"></label><label>New password<input name="newPassword" type="password" minlength="10" required autocomplete="new-password"></label><button class="secondary" type="submit">Change password</button></form></section></div></div>`;
+    $('#page').innerHTML = `<section class="page-heading"><div><small>OWNER-ONLY</small><h1>Settings</h1><p>Control request limits, storage warnings, notifications, users, and account security.</p></div></section><div class="settings-layout"><nav class="settings-nav" aria-label="Settings sections"><a href="#/settings?section=general">General</a><a href="#/settings?section=appearance">Appearance</a><a href="#/settings?section=requests">Requests</a><a href="#/settings?section=notifications">Notifications</a><a href="#/settings?section=users">Users</a><a href="#/settings?section=security">Security</a></nav><div><form id="settings-form"><section class="settings-group" id="general"><h2>General</h2><p class="settings-copy">Provisionarr applies these choices through the connected ARR services.</p><div class="form-grid two"><label>Application name<input name="appName" value="${esc(settings.appName)}"></label><label>Discovery items per rail<input name="discoveryLimit" type="number" min="4" max="24" value="${esc(settings.discoveryLimit)}"></label><label>Storage warning (GB free)<input name="minFreeGb" type="number" value="${esc(settings.minFreeGb)}"></label><label>Storage warning (% free)<input name="minFreePercent" type="number" value="${esc(settings.minFreePercent)}"></label></div></section><section class="settings-group" id="requests-settings"><h2>Requests</h2><div class="form-grid two"><label>Movie quality profile<select name="movieQualityProfileId">${profiles.movies.map(p => `<option value="${p.id}" ${Number(settings.movieQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label><label>TV quality profile<select name="tvQualityProfileId">${profiles.tv.map(p => `<option value="${p.id}" ${Number(settings.tvQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>${settingToggle('autoSearch','Start searching after a request',settings.autoSearch)}${settingToggle('allowUserRefetch','Allow users to retry ordinary failed requests',settings.allowUserRefetch)}</section><section class="settings-group" id="notifications-settings"><h2>Email notifications</h2><p class="settings-copy">Save settings before sending a test. For Gmail, use smtp.gmail.com, port 465, implicit TLS, your full Gmail address, and a Google app password. Provisionarr stores the password on this server and never returns it to the browser.</p><div class="form-grid two"><label>SMTP host<input name="smtpHost" value="${esc(settings.smtpHost || '')}" placeholder="smtp.example.com"></label><label>Port<input name="smtpPort" type="number" value="${esc(settings.smtpPort || 587)}"></label><label>Username<input name="smtpUser" value="${esc(settings.smtpUser || '')}" autocomplete="off"></label><label>Password<input name="smtpPass" type="password" placeholder="${settings.smtpPasswordSet ? 'Saved; leave blank to keep' : 'SMTP password'}" autocomplete="new-password"></label><label>From address<input name="smtpFrom" value="${esc(settings.smtpFrom || '')}" placeholder="Provisionarr &lt;arr@example.com&gt;"></label></div>${settingToggle('smtpSecure','Use implicit TLS',settings.smtpSecure)}${settingToggle('notificationsEnabled','Enable notifications',settings.notificationsEnabled)}${settingToggle('notifyAvailable','When a request is ready',settings.notifyAvailable)}${settingToggle('notifyFailed','When a request needs attention',settings.notifyFailed)}${settingToggle('notifyDiskLow','When storage is low',settings.notifyDiskLow)}<button type="button" class="secondary" id="test-email">Send test email</button></section><button class="request-button save-settings" type="submit">Save settings</button></form><section class="settings-group" id="users-settings"><h2>Users</h2><p class="settings-copy">Each person has a separate account and request history. Link an Emby profile to use that person's watch history for recommendations.</p><div id="user-list" class="request-list">${users.map(user => `<article class="request-row user-admin-row"><div class="user-identity"><strong>${esc(user.displayName)}</strong><span>@${esc(user.username)}${user.email ? ` · ${esc(user.email)}` : ''}</span></div><label class="emby-link">Emby recommendation profile<select data-emby-user="${esc(user.id)}">${embyOptions(user)}</select></label><div class="user-actions"><button class="text-button" data-save-emby-user="${esc(user.id)}" type="button">Save profile</button>${user.role !== 'owner' ? `<button class="text-button danger" data-delete-user="${esc(user.id)}" type="button">Remove</button>` : '<b class="request-status">ADMIN</b>'}</div></article>`).join('')}</div><form id="user-form" class="form-grid two compact"><label>Username<input name="username" required></label><label>Display name<input name="displayName" required></label><label>Email<input name="email" type="email"></label><label>Temporary password<input name="password" type="password" minlength="10" required></label><button class="secondary" type="submit">Add user</button></form></section><section class="settings-group" id="security-settings"><h2>Security</h2><p class="settings-copy">Changing the administrator password signs out every active session for that account.</p><form id="password-form" class="form-grid two"><label>Current password<input name="currentPassword" type="password" required autocomplete="current-password"></label><label>New password<input name="newPassword" type="password" minlength="10" required autocomplete="new-password"></label><button class="secondary" type="submit">Change password</button></form></section></div></div>`;
     $('#requests-settings .form-grid').insertAdjacentHTML('beforeend', `<label>Active requests per user<input name="userActiveRequestLimit" type="number" min="1" max="20" value="${esc(settings.userActiveRequestLimit || 3)}"></label>`);
     $('#requests-settings').insertAdjacentHTML('beforeend', `${settingToggle('userAutoApprove','Automatically approve requests within each user allotment',settings.userAutoApprove)}${settingToggle('pauseRequestsWhenStorageLow','Pause user requests when storage is low',settings.pauseRequestsWhenStorageLow)}`);
+    window.ProvisionarrAppearance?.mountSettings?.();
+    $('#requests-settings').insertAdjacentHTML('beforeend', window.ProvisionarrRequestPolicy?.settingsMarkup(settings) || '');
+    $$('.user-admin-row').forEach((row, index) => row.insertAdjacentHTML('beforeend', window.ProvisionarrRequestPolicy?.userOverridesMarkup([users[index]]) || ''));
+    window.ProvisionarrRequestPolicy?.bindUserQuotaOverrides({container:$('#users-settings'),api,showToast,onChanged:()=>renderSettings('users')});
     bindSettings(settings);
-    const sectionIds = {general:'general',requests:'requests-settings',notifications:'notifications-settings',users:'users-settings',security:'security-settings'};
+    const sectionIds = {general:'general',appearance:'appearance-settings',requests:'requests-settings',notifications:'notifications-settings',users:'users-settings',security:'security-settings'};
     const target = document.getElementById(sectionIds[section] || sectionIds.general);
     const activeSection = sectionIds[section] ? section : 'general';
     document.querySelector(`.settings-nav a[href$="section=${activeSection}"]`)?.setAttribute('aria-current','page');
@@ -1258,6 +1276,7 @@ function bindSettings(settings) {
     const form = event.currentTarget, data = Object.fromEntries(new FormData(form));
     ['autoSearch','allowUserRefetch','userAutoApprove','pauseRequestsWhenStorageLow','smtpSecure','notificationsEnabled','notifyAvailable','notifyFailed','notifyDiskLow'].forEach(name => data[name] = form.elements[name].checked);
     ['minFreeGb','minFreePercent','userActiveRequestLimit','discoveryLimit','movieQualityProfileId','tvQualityProfileId','smtpPort'].forEach(name => data[name] = Number(data[name]));
+    window.ProvisionarrRequestPolicy?.addSettingsToPayload(form, data);
     try { await api('/api/admin/settings', {method:'PUT', body:JSON.stringify(data)}); await loadBootstrap(); showToast('Settings saved.'); }
     catch (error) { showToast(error.message); }
   };
@@ -1276,7 +1295,7 @@ async function renderSetup() {
 async function logout() {
   try { await api('/api/auth/logout', {method:'POST', body:'{}'}); } catch {}
   bootstrap = {...bootstrap, authenticated:false, ownerAuthenticated:false, csrf:null, user:null};
-  await loadBootstrap(); location.hash = '#/home'; showToast('Signed out.');
+  await loadBootstrap(); location.hash = '#/account'; showToast('Signed out.');
 }
 
 function setNav(name) {
@@ -1295,7 +1314,7 @@ async function route() {
   const raw = location.hash.replace(/^#\//, '') || 'home';
   const [name, queryString] = raw.split('?');
   setNav(name);
-  if (bootstrap.adminConfigured && !bootstrap.authenticated && !['account','settings'].includes(name)) { const returnTo=safeReturnHash(location.hash); location.hash=returnTo?`#/account?${new URLSearchParams({returnTo})}`:'#/account'; return renderAccount(); }
+  if (bootstrap.adminConfigured && !bootstrap.authenticated && name !== 'account') { const returnTo=safeReturnHash(location.hash); location.hash=returnTo?`#/account?${new URLSearchParams({returnTo})}`:'#/account'; return renderAccount(); }
   const params = new URLSearchParams(queryString || '');
   const titleRoute = name.match(/^title\/(movie|series)\/(tmdb|tvdb|emby|arr)\/([a-zA-Z0-9_-]+)$/);
   if (titleRoute) return renderTitle(titleRoute[1],titleRoute[2],titleRoute[3],params);
@@ -1307,6 +1326,7 @@ async function route() {
   if (name === 'requests') return renderRequests();
   if (name === 'notifications') return renderNotifications();
   if (name === 'account') return renderAccount();
+  if (name === 'help') return renderHelp();
   if (name === 'admin') return renderAdmin();
   if (name === 'guided-setup') return renderGuidedSetup();
   if (name === 'downloads') return renderDownloads();
