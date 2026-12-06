@@ -25,6 +25,7 @@
   }
 
   function normalize(settings = {}) {
+    settings = settings && typeof settings === 'object' ? settings : {};
     return {
       theme: valid(settings.theme, PALETTES.map(palette => palette.id), DEFAULTS.theme),
       density: valid(settings.density, ['comfortable', 'compact'], DEFAULTS.density),

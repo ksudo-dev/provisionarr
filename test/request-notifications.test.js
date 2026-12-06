@@ -2,6 +2,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {requestQueue, failureSummaries, failureEmails, FAILURE_BATCH_MS} = require('../lib/request-notifications');
 
+test('finite episode requests ignore unrelated episodes and unmapped season packs', () => {
+  const queue=[{seriesId:10,episodeId:1,status:'failed'},{seriesId:10,episodeId:2,status:'failed'},{seriesId:10,seasonNumber:1,status:'failed'},{seriesId:11,episodeId:1,status:'failed'}];
+  assert.deepEqual(requestQueue({episodeIds:[1],allSeasons:true},{id:10},queue,true),[queue[0]]);
+  assert.deepEqual(requestQueue({episodeIds:[]},{id:10},queue,true),[]);
+});
+
 const users = [{id: 'owner', role: 'owner'}, {id: 'a', role: 'user'}, {id: 'b', role: 'user'}];
 const request = {id: 'request', service: 'TV', arrId: 10, title: 'Example Series', requestedBy: 'a', requestedSeason: 2, displayStatus: 'failed'};
 const failed = (episodeId, seasonNumber = 2) => ({seriesId: 10, seasonNumber, episodeId, status: 'failed'});

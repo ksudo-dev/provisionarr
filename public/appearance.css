@@ -1,21 +1,21 @@
-/* App-shell and local appearance preferences. The SVG mark remains transparent and adapts through its surrounding surface. */
+/* Account appearance and responsive navigation. */
 :root,
-:root[data-theme="graphite"]{--app-bg:#070f16;--app-surface:#101c25;--app-surface-raised:#142631;--app-text:#f5f1ea;--app-muted:#96a3a9;--app-line:#32404b;--app-accent:#ff665b;--app-accent-soft:#ffb2a7;--app-focus:#b89cff;--logo-filter:none}
-:root[data-theme="slate"]{--app-bg:#081219;--app-surface:#10222b;--app-surface-raised:#172e39;--app-text:#edf5f6;--app-muted:#9bb2ba;--app-line:#3b5660;--app-accent:#70b8d8;--app-accent-soft:#b1e0ef;--app-focus:#a9d4df;--logo-filter:hue-rotate(14deg) saturate(1.05)}
-:root[data-theme="indigo"]{--app-bg:#0c0d1c;--app-surface:#17182b;--app-surface-raised:#222443;--app-text:#f2f0ff;--app-muted:#a8a8c3;--app-line:#45456e;--app-accent:#9b8cff;--app-accent-soft:#c5bdff;--app-focus:#d1caff;--logo-filter:hue-rotate(54deg) saturate(1.15)}
-:root[data-theme="emerald"]{--app-bg:#071611;--app-surface:#10241d;--app-surface-raised:#17352a;--app-text:#eff8f1;--app-muted:#9bb7a8;--app-line:#385c4c;--app-accent:#57d39a;--app-accent-soft:#a9efc8;--app-focus:#b8f2d2;--logo-filter:hue-rotate(94deg) saturate(1.12)}
-:root[data-theme="cobalt"]{--app-bg:#07111e;--app-surface:#0f2135;--app-surface-raised:#173453;--app-text:#eef5ff;--app-muted:#9db2ca;--app-line:#3b5774;--app-accent:#6da7ff;--app-accent-soft:#add0ff;--app-focus:#b9d6ff;--logo-filter:hue-rotate(28deg) saturate(1.22)}
-:root[data-theme="aubergine"]{--app-bg:#160b1b;--app-surface:#24132b;--app-surface-raised:#382044;--app-text:#fff0ff;--app-muted:#bea8c0;--app-line:#684c70;--app-accent:#d292f5;--app-accent-soft:#eccbff;--app-focus:#efd7ff;--logo-filter:hue-rotate(70deg) saturate(1.2)}
-:root[data-theme="copper"]{--app-bg:#1a100a;--app-surface:#291a11;--app-surface-raised:#40291a;--app-text:#fff3e9;--app-muted:#c1a793;--app-line:#6c503c;--app-accent:#e5a06f;--app-accent-soft:#ffd0ac;--app-focus:#f5c29c;--logo-filter:hue-rotate(-18deg) saturate(1.18)}
-:root[data-theme="rosewood"]{--app-bg:#1b0a10;--app-surface:#2b151c;--app-surface-raised:#46232e;--app-text:#fff0f2;--app-muted:#c3a3ab;--app-line:#70414d;--app-accent:#f08492;--app-accent-soft:#ffc2ca;--app-focus:#ffd0d6;--logo-filter:hue-rotate(-32deg) saturate(1.25)}
-:root[data-theme="arctic"]{--app-bg:#071719;--app-surface:#102a2d;--app-surface-raised:#174246;--app-text:#edffff;--app-muted:#9dc5c7;--app-line:#3a696c;--app-accent:#68d8d1;--app-accent-soft:#b0f2eb;--app-focus:#b6f7f2;--logo-filter:hue-rotate(132deg) saturate(1.1)}
-:root[data-theme="solarized"]{--app-bg:#002b36;--app-surface:#073642;--app-surface-raised:#0b4653;--app-text:#fdf6e3;--app-muted:#a9b8a9;--app-line:#3c6670;--app-accent:#b7c866;--app-accent-soft:#e3e8af;--app-focus:#e5e9b8;--logo-filter:hue-rotate(82deg) saturate(1.1)}
+:root[data-theme="graphite"]{--app-bg:#070f16;--app-surface:#101c25;--app-surface-raised:#142631;--app-text:#f5f1ea;--app-muted:#96a3a9;--app-line:#32404b;--app-accent:#ff665b;--app-accent-soft:#ffb2a7;--app-focus:#b89cff}
+:root[data-theme="slate"]{--app-bg:#081219;--app-surface:#10222b;--app-surface-raised:#172e39;--app-text:#edf5f6;--app-muted:#9bb2ba;--app-line:#3b5660;--app-accent:#70b8d8;--app-accent-soft:#b1e0ef;--app-focus:#a9d4df}
+:root[data-theme="indigo"]{--app-bg:#0c0d1c;--app-surface:#17182b;--app-surface-raised:#222443;--app-text:#f2f0ff;--app-muted:#a8a8c3;--app-line:#45456e;--app-accent:#9b8cff;--app-accent-soft:#c5bdff;--app-focus:#d1caff}
+:root[data-theme="emerald"]{--app-bg:#071611;--app-surface:#10241d;--app-surface-raised:#17352a;--app-text:#eff8f1;--app-muted:#9bb7a8;--app-line:#385c4c;--app-accent:#57d39a;--app-accent-soft:#a9efc8;--app-focus:#b8f2d2}
+:root[data-theme="cobalt"]{--app-bg:#07111e;--app-surface:#0f2135;--app-surface-raised:#173453;--app-text:#eef5ff;--app-muted:#9db2ca;--app-line:#3b5774;--app-accent:#6da7ff;--app-accent-soft:#add0ff;--app-focus:#b9d6ff}
+:root[data-theme="aubergine"]{--app-bg:#160b1b;--app-surface:#24132b;--app-surface-raised:#382044;--app-text:#fff0ff;--app-muted:#bea8c0;--app-line:#684c70;--app-accent:#d292f5;--app-accent-soft:#eccbff;--app-focus:#efd7ff}
+:root[data-theme="copper"]{--app-bg:#1a100a;--app-surface:#291a11;--app-surface-raised:#40291a;--app-text:#fff3e9;--app-muted:#c1a793;--app-line:#6c503c;--app-accent:#e5a06f;--app-accent-soft:#ffd0ac;--app-focus:#f5c29c}
+:root[data-theme="rosewood"]{--app-bg:#1b0a10;--app-surface:#2b151c;--app-surface-raised:#46232e;--app-text:#fff0f2;--app-muted:#c3a3ab;--app-line:#70414d;--app-accent:#f08492;--app-accent-soft:#ffc2ca;--app-focus:#ffd0d6}
+:root[data-theme="arctic"]{--app-bg:#071719;--app-surface:#102a2d;--app-surface-raised:#174246;--app-text:#edffff;--app-muted:#9dc5c7;--app-line:#3a696c;--app-accent:#68d8d1;--app-accent-soft:#b0f2eb;--app-focus:#b6f7f2}
+:root[data-theme="solarized"]{--app-bg:#002b36;--app-surface:#073642;--app-surface-raised:#0b4653;--app-text:#fdf6e3;--app-muted:#a9b8a9;--app-line:#3c6670;--app-accent:#b7c866;--app-accent-soft:#e3e8af;--app-focus:#e5e9b8}
 :root{--muted:var(--app-muted);--line:var(--app-line);--surface:var(--app-surface);--accent:var(--app-accent);--lav:var(--app-focus);--coral:var(--app-accent)}
 
 body{background:var(--app-bg);color:var(--app-text)}
 .app{max-width:1480px;padding:18px 32px 32px}
 .topbar{height:58px;border-bottom:1px solid var(--app-line);gap:18px}
-.brand{color:var(--app-accent);letter-spacing:-.06em}.brand img{width:32px;height:32px;mix-blend-mode:screen;filter:var(--logo-filter) drop-shadow(0 4px 12px color-mix(in srgb,var(--app-accent) 24%,transparent))}
+.brand{color:var(--app-accent);letter-spacing:-.06em}.brand-mark{width:32px;height:32px;display:block;flex:0 0 auto;filter:drop-shadow(0 4px 12px color-mix(in srgb,var(--app-accent) 24%,transparent))}
 .health{color:var(--app-text)}.icon-button{color:var(--app-muted)}
 .app-shell{display:grid;grid-template-columns:224px minmax(0,1fr);gap:34px;align-items:start}
 .sidebar{position:sticky;top:18px;min-width:0;padding-top:22px}
@@ -38,7 +38,7 @@ footer{border-top-color:var(--app-line)}
 .appearance-settings{scroll-margin-top:18px}
 .account-card .appearance-settings{margin-top:24px;padding:20px;background:var(--app-surface)}
 .primary,.secondary{background:var(--surface);border-color:var(--line);color:var(--app-text)}
-.request-button,.searchbox button{background:var(--accent)}
+.request-button,.searchbox button{background:var(--accent);color:#07131a}
 .searchbox,.statusbar,.status-card,.settings-panel,.request-row,.settings-group,.auth-card,.admin-callout,.quick-actions a,.download-row,.admin-panel,.admin-side,.notification-row,.title-file,.title-season{background:var(--surface);border-color:var(--line)}
 .form-grid input,.form-grid select{background:var(--app-bg);border-color:var(--line);color:var(--app-text)}
 .appearance-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:20px}

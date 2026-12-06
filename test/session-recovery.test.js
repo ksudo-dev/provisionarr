@@ -32,6 +32,15 @@ test('owners land on the dashboard without a setup-readiness dependency',async()
   assert.equal(await app.run('ownerLandingHash()'),'#/home');
 });
 
+test('signing out from Account renders the sign-in form even without a hash change',async()=>{
+  const app=frontend(200,'#/account');
+  app.run('loadBootstrap=async()=>{}');
+  await app.run('logout()');
+  assert.equal(app.location.hash,'#/account');
+  assert.match(app.element('#page').innerHTML,/id="login-form"/);
+  assert.equal(app.run('bootstrap.user'),null);
+});
+
 test('search defaults to both media types and keeps optional type filtering',async()=>{
   const app=frontend(200);
   await app.run("renderSearch('New Girl')");

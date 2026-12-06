@@ -50,7 +50,7 @@
     const activeDetails = active.limit === null || active.limit === undefined
       ? `${Number(activeUsage.used || 0)} active. No active-request limit.`
       : `${Number(activeUsage.used || 0)} active · ${activeUsage.remaining ?? 0} remaining.`;
-    return `<section class="request-policy-panel" aria-labelledby="request-policy-heading"><header><small>REQUEST LIMITS</small><h2 id="request-policy-heading">Your request availability</h2><p>One movie or one missing episode counts as one download item. Held requests do not consume a rolling allowance.</p></header><ul class="request-policy-list"><li><strong>Active requests</strong><span>${escapeHtml(active.limit === null || active.limit === undefined ? 'Unlimited' : plural(active.limit, 'request'))}</span><small>${escapeHtml(activeDetails)}</small></li>${WINDOWS.map(([key, label]) => quotaWindowMarkup(key, label, quota?.policy?.windows?.[key], quota?.usage?.windows?.[key])).join('')}</ul></section>`;
+    return `<section class="request-policy-panel" aria-labelledby="request-policy-heading"><header><small>REQUEST LIMITS</small><h2 id="request-policy-heading">Your request availability</h2><p>One movie or one missing episode counts as one download item. Requests awaiting approval do not consume a rolling allowance.</p></header>${quota?.usage?.trackingStartedAt ? `<p class="request-policy-copy">Usage tracking began ${escapeHtml(localDateTime(quota.usage.trackingStartedAt))}.</p>` : ''}<ul class="request-policy-list"><li><strong>Active requests</strong><span>${escapeHtml(active.limit === null || active.limit === undefined ? 'Unlimited' : plural(active.limit, 'request'))}</span><small>${escapeHtml(activeDetails)}</small></li>${WINDOWS.map(([key, label]) => quotaWindowMarkup(key, label, quota?.policy?.windows?.[key], quota?.usage?.windows?.[key])).join('')}</ul></section>`;
   }
 
   function allowanceStateMarkup(allowance) {
@@ -100,7 +100,7 @@
 
   function ownerQueueMarkup(requests) {
     if (!requests?.length) return '<div class="empty">No allowance requests need a decision.</div>';
-    return requests.map(request => `<article class="request-policy-queue-row" data-allowance-id="${escapeHtml(request.id)}"><header><div><strong>${escapeHtml(request.requester?.displayName || request.requester?.username || 'User')}</strong><span>${escapeHtml(plural(request.requestedItems, 'additional item'))} · ${escapeHtml(request.reason || 'No reason supplied')}</span></div><b class="request-status pending_approval">PENDING</b></header><p class="request-policy-copy">Owner email: ${escapeHtml(deliveryLabel(request.delivery?.owner))}${request.requestId ? ' · Linked waiting request' : ''}</p><form class="form-grid two" data-allowance-decision-form><label>Approve up to ${escapeHtml(request.requestedItems)}<input name="approvedItems" type="number" min="0" max="${escapeHtml(request.requestedItems)}" value="${escapeHtml(request.requestedItems)}" required></label><label>Allowance expires (optional)<input name="expiresAt" type="datetime-local" value="${escapeHtml(datetimeLocalValue(request.expiresAt))}"></label><fieldset class="request-policy-windows"><legend>Apply against</legend>${WINDOWS.map(([key, label]) => `<label><input name="windows" type="checkbox" value="${escapeHtml(key)}" ${request.windows?.includes(key) ? 'checked' : ''}> ${escapeHtml(label)}</label>`).join('')}</fieldset><div class="request-policy-actions"><button class="request-button" data-allowance-decision="approve" type="submit">Approve</button><button class="text-button danger" data-allowance-decision="deny" type="button">Deny</button><span class="request-policy-feedback" role="status" aria-live="polite"></span></div></form></article>`).join('');
+    return requests.map(request => `<article class="request-policy-queue-row" data-allowance-id="${escapeHtml(request.id)}"><header><div><strong>${escapeHtml(request.requester?.displayName || request.requester?.username || 'User')}</strong><span>${escapeHtml(plural(request.requestedItems, 'additional item'))} · ${escapeHtml(request.reason || 'No reason supplied')}</span></div><b class="request-status pending_approval">PENDING</b></header><p class="request-policy-copy">Owner email: ${escapeHtml(deliveryLabel(request.delivery?.owner))}${request.requestId ? ' · Linked waiting request' : ''}</p><form class="form-grid two" data-allowance-decision-form><label>Approve up to ${escapeHtml(request.requestedItems)}<input name="approvedItems" type="number" min="1" max="${escapeHtml(request.requestedItems)}" value="${escapeHtml(request.requestedItems)}" required></label><label>Allowance expires (optional)<input name="expiresAt" type="datetime-local" value="${escapeHtml(datetimeLocalValue(request.expiresAt))}"></label><fieldset class="request-policy-windows"><legend>Apply against</legend>${WINDOWS.map(([key, label]) => `<label><input name="windows" type="checkbox" value="${escapeHtml(key)}" ${request.windows?.includes(key) ? 'checked' : ''}> ${escapeHtml(label)}</label>`).join('')}</fieldset><div class="request-policy-actions"><button class="request-button" data-allowance-decision="approve" type="submit">Approve</button><button class="text-button danger" data-allowance-decision="deny" type="button">Deny</button><span class="request-policy-feedback" role="status" aria-live="polite"></span></div></form></article>`).join('');
   }
 
   function parseGlobalPolicy(form, data = {}) {
@@ -220,6 +220,19 @@
         if (row) row.dataset.revision = String(request.revision ?? '');
       });
       bindOwnerQueue({container, api, showToast, onChanged});
+      const held=await api('/api/admin/quota/admissions?state=held');
+      if(held.admissions?.length){
+        const panel=document.createElement('section');panel.className='request-policy-panel';
+        panel.innerHTML=`<h3>Requests awaiting reconciliation</h3><p>These attempts still reserve allowance until Sonarr or Radarr confirms their outcome.</p>${held.admissions.map(item=>`<article><strong>${escapeHtml(item.metadata?.title || 'Request')}</strong><p>${escapeHtml(item.user || 'User')} · ${escapeHtml(plural(item.cost,'item'))} · ${escapeHtml(item.state)}</p><button class="secondary" data-reconcile="${escapeHtml(item.id)}" type="button">Check ARR outcome</button><p role="status"></p></article>`).join('')}`;
+        container.appendChild(panel);
+        panel.querySelectorAll('[data-reconcile]').forEach(button=>button.onclick=async()=>{
+          button.disabled=true;
+          try{const result=await api(`/api/admin/quota/admissions/${encodeURIComponent(button.dataset.reconcile)}/reconcile`,{method:'POST',body:'{}'});button.nextElementSibling.textContent=result.guidance;}
+          catch(error){button.nextElementSibling.textContent=error.message;}
+          finally{button.disabled=false;}
+        });
+      }
+
     } catch (error) {
       container.innerHTML = `<div class="error-panel"><small>ALLOWANCE QUEUE</small><h2>Couldn’t load requests.</h2><p>${escapeHtml(error.message || 'Try again shortly.')}</p></div>`;
     }

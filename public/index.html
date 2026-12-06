@@ -15,7 +15,24 @@
   <a class="skip-link" href="#page">Skip to content</a>
   <main class="app">
     <header class="topbar">
-      <a class="brand" href="#/home" aria-label="Provisionarr home"><img src="/brand/provisionarr-mark.svg" alt=""><span id="brand-name">Provisionarr</span></a>
+      <a class="brand" href="#/home" aria-label="Provisionarr home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" class="brand-mark" aria-hidden="true" focusable="false">
+
+
+  <rect x="7" y="7" width="114" height="114" rx="25" fill="none" stroke="currentColor" stroke-width="6"/>
+  <path d="M10 34h108" stroke="currentColor" stroke-width="5"/>
+  <circle cx="24" cy="21" r="5" fill="currentColor"/>
+  <circle cx="39" cy="21" r="5" fill="currentColor"/>
+  <circle cx="54" cy="21" r="5" fill="currentColor"/>
+  <rect x="18" y="45" width="92" height="64" rx="13" fill="none" stroke="currentColor" stroke-width="3"/>
+  <g transform="translate(67 72)">
+    <rect x="0" y="9" width="31" height="25" rx="6" fill="none" stroke="currentColor" stroke-width="3"/>
+    <path d="M8 14v15M13 14v15" stroke="currentColor" stroke-width="2"/>
+    <path d="m19 16 8 6-8 6z" fill="currentColor"/>
+    <path d="M35 2a13 13 0 0 0-10 18L12 33a6 6 0 1 0 8 8l13-13A13 13 0 0 0 49 12l-9 8-7-7z" fill="var(--app-text)" stroke="var(--app-bg)" stroke-width="3" stroke-linejoin="round"/>
+    <circle cx="16" cy="37" r="2.7" fill="currentColor"/>
+  </g>
+</svg>
+<span id="brand-name">Provisionarr</span></a>
       <button id="mobile-menu" class="mobile-menu" type="button" aria-expanded="false" aria-controls="primary-nav">Menu</button>
       <div class="health" aria-live="polite">
         <i id="health-dot" aria-hidden="true"></i>
@@ -26,7 +43,7 @@
     <div class="app-shell">
       <aside class="sidebar" aria-label="Application navigation">
         <nav id="primary-nav" aria-label="Primary navigation">
-          <a class="nav-appearance" data-route="account" data-audience="all" href="#/account?appearance=1"><span aria-hidden="true">✦</span>Appearance</a>
+          <a class="nav-appearance" data-route="appearance" data-audience="all" href="#/account?appearance=1"><span aria-hidden="true">✦</span>Appearance</a>
           <div class="nav-group">
             <span class="nav-group-label">Browse</span>
             <a data-route="home" data-audience="all" href="#/home"><span aria-hidden="true">⌂</span>Home</a>
@@ -49,6 +66,7 @@
             <a data-route="guided-setup" data-audience="owner" href="#/guided-setup"><span aria-hidden="true">✓</span>Guided setup</a>
           </div>
           <div class="nav-footer">
+            <a data-route="help" data-audience="all" href="#/help"><span aria-hidden="true">?</span>Help &amp; Contact</a>
             <a data-route="account" data-audience="all" href="#/account"><span aria-hidden="true">○</span>Account</a>
           </div>
         </nav>

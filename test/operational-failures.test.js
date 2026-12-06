@@ -551,3 +551,53 @@ test('ordinary season requests monitor and search only fresh missing episode ide
   const search=await (await fetch(`${fixture.base}/api/search?q=Finite%20Show%20season%201`,{headers:{cookie:user.cookie}})).json();assert.ok(search.results?.[0],JSON.stringify(search));const response=await fetch(`${fixture.base}/api/requests`,{method:'POST',headers:{'content-type':'application/json',cookie:user.cookie,'x-csrf-token':user.csrf},body:JSON.stringify({mediaRef:search.results[0].mediaRef,idempotencyKey:'finite-season'})});assert.equal(response.status,201);const result=await response.json();assert.equal(result.quotaCost,2);assert.deepEqual(result.episodeIds,[3,4]);
   assert.deepEqual(calls.find(call=>call.path==='/api/v3/episode/monitor')?.body,{episodeIds:[3,4],monitored:true});assert.deepEqual(calls.find(call=>call.path==='/api/v3/command'&&call.method==='POST')?.body,{name:'EpisodeSearch',episodeIds:[3,4]});assert.equal(calls.some(call=>call.path==='/api/v3/series/20'&&call.method==='PUT'),false);
 });
+
+test('All seasons previews missing regular episodes and rechecks the confirmed scope', async t => {
+  const http=require('node:http'),calls=[];
+  const show={id:20,title:'All Seasons Show',tvdbId:808,seasons:[{seasonNumber:0},{seasonNumber:1},{seasonNumber:2}]};
+  const episodes=[
+    {id:1,seasonNumber:0,episodeNumber:1,hasFile:false,monitored:false},
+    {id:2,seasonNumber:1,episodeNumber:1,hasFile:true,monitored:false},
+    {id:3,seasonNumber:1,episodeNumber:2,hasFile:false,monitored:false},
+    {id:4,seasonNumber:2,episodeNumber:1,hasFile:false,monitored:true},
+    {id:5,seasonNumber:2,episodeNumber:2,hasFile:false,monitored:false},
+    {id:6,seasonNumber:2,episodeNumber:3,hasFile:false,monitored:false,airDateUtc:'2099-01-01T00:00:00Z'}
+  ];
+  const upstream=http.createServer(async(req,res)=>{
+    let text='';for await(const chunk of req)text+=chunk;
+    const url=new URL(req.url,'http://fixture');res.setHeader('content-type','application/json');
+    if(req.method!=='GET')calls.push({path:url.pathname,body:text?JSON.parse(text):null});
+    const send=value=>res.end(JSON.stringify(value));
+    if(url.pathname==='/api/v3/series')return send([show]);
+    if(url.pathname==='/api/v3/series/20')return send(show);
+    if(url.pathname==='/api/v3/episode')return send(episodes);
+    if(url.pathname==='/api/v3/queue')return send({records:[]});
+    return send([]);
+  });
+  await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));t.after(()=>upstream.close());
+  const fixture=await startFixture(t,{SONARR_URL:`http://127.0.0.1:${upstream.address().port}`},{pauseRequestsWhenStorageLow:false,userActiveRequestLimit:5,userRequestLimitHourly:5});
+  const user=await login(fixture.base,'testarr'),headers={'content-type':'application/json',cookie:user.cookie,'x-csrf-token':user.csrf};
+  const detail=await (await fetch(`${fixture.base}/api/titles/series/tvdb/808`,{headers})).json();
+  assert.equal(detail.allSeasons.requestable,true);assert.equal(detail.allSeasons.allSeasons,true);
+  const mediaRef=detail.allSeasons.mediaRef;
+  const post=(route,body)=>fetch(`${fixture.base}${route}`,{method:'POST',headers,body:JSON.stringify(body)});
+  assert.equal((await post('/api/requests',{mediaRef})).status,409);
+  const preview=await (await post('/api/requests/preview',{mediaRef})).json();
+  assert.equal(preview.cost,2);assert.equal(calls.length,0);
+  episodes.push({id:7,seasonNumber:2,episodeNumber:4,hasFile:false,monitored:false});
+  assert.equal((await post('/api/requests',{mediaRef,previewId:preview.previewId})).status,409);
+  assert.equal(calls.length,0);
+  const refreshed=await (await post('/api/requests/preview',{mediaRef})).json();assert.equal(refreshed.cost,3);
+  const accepted=await post('/api/requests',{mediaRef,previewId:refreshed.previewId});assert.equal(accepted.status,201);
+  const result=await accepted.json();assert.equal(result.quotaCost,3);assert.deepEqual(result.episodeIds,[3,5,7]);
+  assert.deepEqual(calls,[{path:'/api/v3/episode/monitor',body:{episodeIds:[3,5,7],monitored:true}},{path:'/api/v3/command',body:{name:'EpisodeSearch',episodeIds:[3,5,7]}}]);
+  const quota=await (await fetch(`${fixture.base}/api/quota`,{headers})).json();assert.equal(quota.usage.windows.hourly.used,3);
+  for(const episode of episodes)if([3,5,7].includes(episode.id))episode.hasFile=true;
+  const records=JSON.parse(fs.readFileSync(path.join(fixture.root,'requests.json'),'utf8'));
+  records.push({id:'held-same-series',title:show.title,service:'TV',arrId:20,requestedBy:'user',requestedSeason:1,status:'pending_approval'});
+  fs.writeFileSync(path.join(fixture.root,'requests.json'),JSON.stringify(records));
+  const history=await (await fetch(`${fixture.base}/api/requests`,{headers})).json();
+  assert.equal(history.requests.find(item=>item.id===result.requestId).displayStatus,'available');
+  assert.equal(history.requests.find(item=>item.id==='held-same-series').displayStatus,'pending_approval');
+  assert.equal(history.summary.quota.usage.active.used,0);
+});
