@@ -10,3 +10,15 @@ playwright-report
 *.log
 *.jsonl
 setup-token.txt
+artifacts
+backups
+private
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+**/*.db-wal
+**/*.db-shm

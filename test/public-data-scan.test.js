@@ -28,6 +28,36 @@ const historicalPosterUserinfo = 'user' + '@' + 'static.tvmaze.com';
 const historicalConductEmail = 'k' + '@' + 'sudo-dev.com';
 const historicalConductBlob = ['4019fb0c4429b3cf', '741966de610b0242', '2060f809'].join('');
 
+test('private artifacts are ignored and rejected when force-added or retained in history', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'provisionarr-private-files-'));
+  const privateFiles = ['artifacts/browser.png', 'backups/config.json', 'private/notes.md',
+    'data/settings.json', '.env', '.env.production', 'nested/client.pem', 'nested/client.key',
+    'nested/client.p12', 'nested/client.pfx', 'local.sqlite', 'local.sqlite3', 'local.db',
+    'local.db-wal', 'local.db-shm', 'setup-token.txt'];
+  const run = () => execFileSync(process.execPath, [scanner], {cwd:root, encoding:'utf8', stdio:['ignore', 'pipe', 'pipe']});
+  try {
+    git(root, 'init', '-b', 'main');
+    git(root, 'config', 'user.name', 'Provisionarr Test');
+    git(root, 'config', 'user.email', 'provisionarr-test@users.noreply.github.com');
+    write(root, '.gitignore', fs.readFileSync(path.join(__dirname, '..', '.gitignore'), 'utf8'));
+    write(root, '.env.example', 'PORT=3000\n');
+    write(root, 'docs/images/fixture.png', Buffer.from([0, 1, 2]));
+    git(root, 'add', '.');
+    git(root, 'commit', '-m', 'safe fixtures');
+    for (const file of privateFiles) write(root, file, Buffer.from([0, 1, 2]));
+    assert.deepEqual(new Set(git(root, 'check-ignore', ...privateFiles).trim().split('\n')), new Set(privateFiles));
+    assert.match(run(), /Public-data scan passed/);
+    git(root, 'add', '-f', ...privateFiles);
+    assert.throws(run, error => privateFiles.every(file => String(error.stderr).includes(`working-tree:${file}:1`)));
+    git(root, 'commit', '-m', 'synthetic private file names');
+    git(root, 'rm', ...privateFiles);
+    git(root, 'commit', '-m', 'remove private files from current tree');
+    assert.throws(run, error => privateFiles.every(file => String(error.stderr).includes(`:${file}:1`)));
+  } finally {
+    fs.rmSync(root, {recursive:true, force:true});
+  }
+});
+
 test('historical fixture allowance is exact to blob, path, rule, and value', async () => {
   const {isHistoricalPublicDataAllowance} = await import(allowanceModule);
   const context = {path:'test/discovery-catalog.test.js'};
