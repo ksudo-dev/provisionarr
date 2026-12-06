@@ -299,16 +299,21 @@ function titleSeasons(seasons) {
   }).join('')}</div></section>`;
 }
 
+function titleRequestActions(data, type) {
+  const item = data.item || {}, requestCard = type === 'series' ? data.allSeasons : item;
+  const canRequest = requestCard?.requestable !== false && Boolean(requestCard?.mediaRef);
+  const canCheckCollection = type === 'movie' && /^[1-9]\d*$/.test(String(item.tmdbId || '')) && Boolean(item.collectionRef || item.mediaRef);
+  return `<div class="title-request-actions">${canRequest ? `<button class="request-button" id="request-now" type="button">${type === 'series' ? 'Request all seasons' : 'This movie only'}</button>` : ''}${canCheckCollection ? '<button class="secondary" id="request-collection" type="button">Missing movies in collection</button>' : ''}</div>${canRequest && type === 'series' ? '<p class="title-request-note">All regular seasons; specials stay separate. Review the episode total before confirming.</p>' : ''}${!canRequest ? `<p class="title-request-note">${esc(item.requestUnavailableReason || 'This title is not currently available to request.')}</p>` : ''}`;
+}
+
 function titlePageContent(data, type, from) {
   const item = data.item || {};
   const genres = (item.genreNames || item.genres || []).map(genre => typeof genre === 'string' ? genre : genre.name).filter(Boolean);
   const rating = Number(item.rating);
   const facts = [[type === 'series' ? 'First aired' : 'Released',titleDate(item.releaseDate) || item.year],['Runtime',item.runtimeMinutes ? `${item.runtimeMinutes} minutes` : ''],['Rating',item.rating !== null && item.rating !== undefined && Number.isFinite(rating) && rating > 0 ? `${rating.toFixed(1)} / 10` : ''],['Content rating',item.contentRating],['Studio',(item.studioNames || []).join(', ')]].filter(([,value]) => value);
-  const requestCard = type === 'series' ? data.allSeasons : item;
-  const canRequest = requestCard?.requestable !== false && Boolean(requestCard?.mediaRef);
   const requests = Array.isArray(data.requests) ? data.requests : [];
   const errors = Array.isArray(data.errors) ? data.errors : [];
-  return `<article class="title-page"><nav class="title-breadcrumb" aria-label="Title navigation"><a class="secondary" href="${esc(from)}">‹ Back to ${from.startsWith('#/library') ? 'library' : from.startsWith('#/search') ? 'search' : from.startsWith('#/discover/') ? 'category' : 'Discover'}</a><button class="text-button" id="title-refresh" type="button">Refresh details</button></nav><section class="title-hero">${item.backdrop ? `<img class="title-backdrop" src="${esc(item.backdrop)}" alt="">` : ''}<div class="title-hero-content">${item.poster ? `<img class="title-cover" src="${esc(item.poster)}" alt="${esc(item.title)} poster">` : '<div class="title-cover title-cover-empty">No artwork available</div>'}<div class="title-heading"><small>${type === 'series' ? 'TV SERIES' : 'MOVIE'}${item.year ? ` · ${esc(item.year)}` : ''}</small><h1 tabindex="-1" id="title-heading">${esc(item.title || 'Title details')}</h1>${item.tagline ? `<p class="title-tagline">${esc(item.tagline)}</p>` : ''}<div class="title-genres">${genres.map(genre => `<span>${esc(genre)}</span>`).join('')}</div><p class="title-availability">${esc(titleAvailability(data.availability))}</p>${canRequest ? `<button class="request-button" id="request-now" type="button">${type === 'series' ? 'Request all seasons' : bootstrap.ownerAuthenticated ? 'Download now' : 'Request download'}</button>${type === 'series' ? '<p class="title-request-note">All regular seasons; specials stay separate. Review the episode total before confirming.</p>' : ''}` : `<p class="title-request-note">${esc(item.requestUnavailableReason || 'This title is not currently available to request.')}</p>`}</div></div></section>${errors.length || data.status === 'partial' ? '<p class="discover-notice" role="status">Some details could not be loaded. Available information is shown below; refresh to try again.</p>' : ''}<div class="title-main"><section class="title-section"><h2>Overview</h2><p class="title-synopsis">${esc(item.overview || 'A synopsis is not currently available.')}</p>${facts.length ? `<dl class="title-facts">${facts.map(([name,value]) => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>` : ''}</section>${requests.length ? `<section class="title-section title-requests"><h2>Your requests</h2>${requests.map(request => `<p><strong>${esc(friendlyStatus(request.displayStatus || request.status))}</strong>${request.requestedSeason !== null && request.requestedSeason !== undefined ? (Number(request.requestedSeason) === 0 ? ' · Specials' : ` · Season ${esc(request.requestedSeason)}`) : ''}${request.createdAt ? ` · ${esc(titleDate(request.createdAt))}` : ''}</p>`).join('')}</section>` : ''}${type === 'series' ? titleSeasons(data.seasons) : ''}${Array.isArray(item.cast) && item.cast.length ? `<section class="title-section"><h2>Cast</h2><div class="title-cast" tabindex="0" role="region" aria-label="Cast">${item.cast.slice(0,20).map(person => `<article>${person.profile ? `<img src="${esc(person.profile)}" alt="" loading="lazy">` : '<div class="title-cast-empty" aria-hidden="true"></div>'}<strong>${esc(person.name)}</strong>${person.character ? `<span>${esc(person.character)}</span>` : ''}</article>`).join('')}</div></section>` : ''}${titleStorage(data.storage)}</div>${data.attribution?.tmdb || data.sources?.includes('tmdb') || data.source === 'tmdb' ? `<footer class="discover-attribution">${tmdbAttribution()}</footer>` : ''}</article>`;
+  return `<article class="title-page"><nav class="title-breadcrumb" aria-label="Title navigation"><a class="secondary" href="${esc(from)}">‹ Back to ${from.startsWith('#/library') ? 'library' : from.startsWith('#/search') ? 'search' : from.startsWith('#/discover/') ? 'category' : 'Discover'}</a><button class="text-button" id="title-refresh" type="button">Refresh details</button></nav><section class="title-hero">${item.backdrop ? `<img class="title-backdrop" src="${esc(item.backdrop)}" alt="">` : ''}<div class="title-hero-content">${item.poster ? `<img class="title-cover" src="${esc(item.poster)}" alt="${esc(item.title)} poster">` : '<div class="title-cover title-cover-empty">No artwork available</div>'}<div class="title-heading"><small>${type === 'series' ? 'TV SERIES' : 'MOVIE'}${item.year ? ` · ${esc(item.year)}` : ''}</small><h1 tabindex="-1" id="title-heading">${esc(item.title || 'Title details')}</h1>${item.tagline ? `<p class="title-tagline">${esc(item.tagline)}</p>` : ''}<div class="title-genres">${genres.map(genre => `<span>${esc(genre)}</span>`).join('')}</div><p class="title-availability">${esc(titleAvailability(data.availability))}</p>${titleRequestActions(data,type)}</div></div></section>${errors.length || data.status === 'partial' ? '<p class="discover-notice" role="status">Some details could not be loaded. Available information is shown below; refresh to try again.</p>' : ''}<div class="title-main"><section class="title-section"><h2>Overview</h2><p class="title-synopsis">${esc(item.overview || 'A synopsis is not currently available.')}</p>${facts.length ? `<dl class="title-facts">${facts.map(([name,value]) => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>` : ''}</section>${requests.length ? `<section class="title-section title-requests"><h2>Your requests</h2>${requests.map(request => `<p><strong>${esc(friendlyStatus(request.displayStatus || request.status))}</strong>${request.requestedSeason !== null && request.requestedSeason !== undefined ? (Number(request.requestedSeason) === 0 ? ' · Specials' : ` · Season ${esc(request.requestedSeason)}`) : ''}${request.createdAt ? ` · ${esc(titleDate(request.createdAt))}` : ''}</p>`).join('')}</section>` : ''}${type === 'series' ? titleSeasons(data.seasons) : ''}${Array.isArray(item.cast) && item.cast.length ? `<section class="title-section"><h2>Cast</h2><div class="title-cast" tabindex="0" role="region" aria-label="Cast">${item.cast.slice(0,20).map(person => `<article>${person.profile ? `<img src="${esc(person.profile)}" alt="" loading="lazy">` : '<div class="title-cast-empty" aria-hidden="true"></div>'}<strong>${esc(person.name)}</strong>${person.character ? `<span>${esc(person.character)}</span>` : ''}</article>`).join('')}</div></section>` : ''}${titleStorage(data.storage)}</div>${data.attribution?.tmdb || data.sources?.includes('tmdb') || data.source === 'tmdb' ? `<footer class="discover-attribution">${tmdbAttribution()}</footer>` : ''}</article>`;
 }
 
 async function renderTitle(type, source, id, params = new URLSearchParams()) {
@@ -325,6 +330,7 @@ async function renderTitle(type, source, id, params = new URLSearchParams()) {
     $('#title-heading').focus({preventScroll:true});
     $('#title-refresh').onclick = () => route();
     if ($('#request-now')) $('#request-now').onclick = () => prepareMediaProposal((type === 'series' ? data.allSeasons : data.item).mediaRef,{...data.item,allSeasons:type === 'series'});
+    if ($('#request-collection')) $('#request-collection').onclick = () => prepareMediaProposal(data.item.collectionRef || data.item.mediaRef,data.item,'collection');
     $$('[data-season-request]').forEach(button => button.onclick = () => {
       const season = data.seasons[Number(button.dataset.seasonRequest)];
       prepareMediaProposal(season.mediaRef,{title:`${data.item.title} · ${season.name || `Season ${season.seasonNumber}`}`});
@@ -336,25 +342,31 @@ async function renderTitle(type, source, id, params = new URLSearchParams()) {
   }
 }
 
-async function prepareMediaProposal(mediaRef, item = activeItem) {
+async function prepareMediaProposal(mediaRef, item = activeItem, scope) {
   if (!bootstrap.authenticated) return goSignIn('Sign in before requesting a title.');
   try {
-    const preview = await api('/api/requests/preview',{method:'POST',body:JSON.stringify({mediaRef})});
+    const preview = await api('/api/requests/preview',{method:'POST',body:JSON.stringify({mediaRef,...(scope === 'collection' ? {scope} : {})})});
     showProposal({mediaRef, title:item?.title || 'this title', ...preview});
   } catch(error) { showToast(error.message); }
 }
 
 function showProposal(proposal) {
+  const collection = Array.isArray(proposal.items);
+  const labels = {requestable:'Request',available:'Already available',downloading:'Already downloading',unreleased:'Unreleased — skipped',excluded:'Excluded by administrator',requested:'Already requested'};
+  const empty = proposal.cost === 0;
   $('#confirm-body').innerHTML = `<section class="confirm-card">
     <small>REQUEST CONFIRMATION</small>
-    <h2>${bootstrap.ownerAuthenticated ? 'Download' : 'Request'} “${esc(proposal.title)}”?</h2>
-    <p>${bootstrap.ownerAuthenticated ? 'Provisionarr will apply your saved Sonarr or Radarr defaults and start searching.' : 'Your request will start automatically while storage and your request allotment allow it. If capacity is tight, it will wait for the system administrator.'}</p>
-    ${Number.isInteger(proposal.cost) ? `<p><strong>${proposal.cost} download item${proposal.cost === 1 ? '' : 's'}</strong>${proposal.allSeasons ? ' across all regular seasons' : ''}. Existing files and episodes already monitored in Sonarr are skipped.${proposal.allSeasons ? ' Specials and future episodes are excluded.' : ''}</p>` : ''}
+    <h2>${bootstrap.ownerAuthenticated ? 'Download' : 'Request'} “${esc(proposal.collectionName || proposal.title)}”?</h2>
+    <p>${bootstrap.ownerAuthenticated ? 'Provisionarr will search for the selected missing items, preserving existing paths and quality settings. New titles use your saved defaults.' : 'Your request will start automatically while storage and your request allotment allow it. If capacity is tight, it will wait for the system administrator.'}</p>
+    ${Number.isInteger(proposal.cost) ? `<p><strong>${proposal.cost} download item${proposal.cost === 1 ? '' : 's'}</strong>${proposal.allSeasons ? ' across all regular seasons' : ''}. Existing files and active downloads are skipped.${proposal.allSeasons ? ' Specials and future episodes are excluded.' : ''}</p>` : ''}
+    ${collection ? `<p>Each missing movie counts as one item. Requests above your limits wait for administrator approval. Future releases are excluded; later collection additions are not requested automatically.</p><ul class="request-preview-items" aria-label="Collection request preview">${proposal.items.map(item => `<li><span><strong>${esc(item.title)}</strong>${item.year ? ` <small>(${esc(item.year)})</small>` : ''}</span><span class="request-preview-status">${esc(labels[item.status] || 'Unavailable')}</span></li>`).join('')}</ul>` : ''}
+    ${empty ? '<p role="status">There are no missing items available to request.</p>' : ''}
     <div class="storage-guidance">Provisionarr is a privately operated library with finite storage. Some titles or releases may be unavailable.</div>
-    <div class="confirm-actions"><button class="request-button" id="confirm-action">${bootstrap.ownerAuthenticated ? 'Download now' : 'Request download'}</button><button class="secondary" id="cancel-action">Cancel</button></div>
+    <div class="confirm-actions"><button class="request-button" id="confirm-action" ${empty ? 'disabled' : ''}>${bootstrap.ownerAuthenticated ? 'Download now' : 'Request download'}</button><button class="secondary" id="cancel-action">${empty ? 'Close' : 'Cancel'}</button></div>
   </section>`;
   $('#confirm-dialog').showModal();
   $('#confirm-action').onclick = async () => {
+    if (empty) return;
     $('#confirm-action').disabled = true;
     try {
       const result = await api('/api/requests', {method:'POST', body:JSON.stringify({mediaRef:proposal.mediaRef,previewId:proposal.previewId})});

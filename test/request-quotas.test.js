@@ -14,6 +14,16 @@ function fixture(t) {
 const settings={userActiveRequestLimit:5,userRequestLimitHourly:2,userRequestLimit12Hours:3,userRequestLimit24Hours:4};
 const user={id:'user',role:'user'};
 
+test('a completed request can be requested again without erasing its rolling charge',t=>{
+  const f=fixture(t),policy=policyFor(user,settings);
+  const first=f.store.reserve({operationId:'original',userId:user.id,policy,cost:1,identities:['movie:101']}).admission;
+  f.store.transition(first.id,'accepted',{requestId:'completed-request'});
+  const repeat=f.store.reserve({operationId:'repeat',userId:user.id,policy,cost:1,identities:['movie:101'],retiredRequestIds:['completed-request']});
+  assert.equal(repeat.idempotent,undefined);assert.notEqual(repeat.admission.id,first.id);
+  assert.equal(f.store.summary(user.id,policy).windows.hourly.used,2);
+  assert.equal(f.store.admissionById(first.id).state,'accepted');
+});
+
 test('limits preserve disabled null and blocking zero',()=>{assert.equal(quotaLimit(null),null);assert.equal(quotaLimit(0),0);assert.throws(()=>quotaLimit(-1),/whole numbers/);});
 test('policy inherits globals and explicit user overrides without affecting owner exemption',()=>{
   const inherited=policyFor(user,settings);assert.equal(inherited.active.limit,5);assert.equal(inherited.windows.hourly.limit,2);

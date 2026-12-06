@@ -10,17 +10,74 @@ function frontend(respond = () => ({})) {
     if (!elements.has(selector)) elements.set(selector,{innerHTML:'',textContent:'',setAttribute(){},focus(){},showModal(){},close(){},classList:{toggle(){},add(){},remove(){}},value:'',dataset:{}});
     return elements.get(selector);
   };
-  const requests = [];
+  const requests = [], calls = [];
   const context = vm.createContext({URLSearchParams,Date,Set,Map,JSON,Number,String,Boolean,Array,Math,console,clearTimeout,setTimeout:()=>0,
     FormData:class { *[Symbol.iterator](){ yield ['username','fixture']; yield ['password','fixture-password']; } },
     document:{querySelector:element,querySelectorAll:()=>[]},location:{hash:'#/home'},window:{matchMedia:()=>({matches:true})},
-    fetch:async url => {requests.push(url);return {ok:true,json:async()=>respond(url),headers:{get:()=>null}};}
+    fetch:async (url,options) => {requests.push(url);calls.push({url,options});return {ok:true,json:async()=>respond(url,options),headers:{get:()=>null}};}
   });
   const source = fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
   vm.runInContext(source.slice(0,source.indexOf("\n$('#account').onclick")),context);
-  return {context,element,requests,run:code=>vm.runInContext(code,context)};
+  return {context,element,requests,calls,run:code=>vm.runInContext(code,context)};
 }
 const item = {title:'Fixture title',mediaType:'movie',detailPath:'#/title/movie/tmdb/42',overview:'Fixture synopsis',year:2026,genres:['Drama'],mediaRef:'fixture-ref',requestable:true};
+
+test('Movie and collection actions remain distinct when the selected movie is already available',()=>{
+  const app = frontend();
+  app.context.data = {item:{...item,tmdbId:42,collectionRef:'collection-source'}};
+  let markup = app.run("titlePageContent(data,'movie','#/home')");
+  assert.match(markup,/id="request-now"[^>]*>This movie only</);
+  assert.match(markup,/id="request-collection"[^>]*>Missing movies in collection</);
+  app.context.data.item = {...app.context.data.item,requestable:false,mediaRef:null,requestUnavailableReason:'Already available'};
+  markup = app.run("titlePageContent(data,'movie','#/home')");
+  assert.doesNotMatch(markup,/id="request-now"/);
+  assert.match(markup,/id="request-collection"/);
+  delete app.context.data.item.tmdbId;
+  assert.doesNotMatch(app.run("titlePageContent(data,'movie','#/home')"),/id="request-collection"/);
+});
+
+test('Collection preview preserves server scope, lists skipped titles, and submits only after confirmation',async()=>{
+  const preview = {mediaRef:'resolved-collection-ref',previewId:'preview-id',cost:2,collectionName:'<Collection>',items:[
+    {tmdbId:1,title:'<First>',year:2020,status:'requestable'},
+    {tmdbId:2,title:'Second',status:'available'},
+    {tmdbId:3,title:'Third',status:'downloading'},
+    {tmdbId:4,title:'Fourth',status:'unreleased'},
+    {tmdbId:5,title:'Fifth',status:'excluded'},
+    {tmdbId:6,title:'Sixth',status:'requested'}]};
+  const app = frontend(url=>url==='/api/requests/preview'?preview:{message:'Requested'});
+  app.run('bootstrap.authenticated = true');
+  await app.run("prepareMediaProposal('source-ref',{title:'First'},'collection')");
+  assert.equal(app.calls.length,1);
+  assert.deepEqual(JSON.parse(app.calls[0].options.body),{mediaRef:'source-ref',scope:'collection'});
+  const markup = app.element('#confirm-body').innerHTML;
+  assert.match(markup,/2 download items/);
+  assert.match(markup,/&lt;Collection&gt;/);
+  assert.match(markup,/&lt;First&gt;/);
+  assert.doesNotMatch(markup,/<Collection>|<First>/);
+  for (const status of ['Already available','Already downloading','Unreleased — skipped','Excluded by administrator','Already requested']) assert.ok(markup.includes(status));
+  assert.match(markup,/Future releases are excluded/);
+  await app.element('#confirm-action').onclick();
+  assert.deepEqual(JSON.parse(app.calls[1].options.body),{mediaRef:'resolved-collection-ref',previewId:'preview-id'});
+});
+
+test('Owned movie collection action uses its separate collection reference',async()=>{
+  const app = frontend(url=>url.startsWith('/api/titles/')?{item:{...item,tmdbId:42,mediaRef:null,collectionRef:'owned-collection-ref',requestable:false}}:{cost:0,items:[]});
+  app.run('bootstrap.authenticated = true');
+  await app.run("renderTitle('movie','tmdb','42')");
+  await app.element('#request-collection').onclick();
+  assert.deepEqual(JSON.parse(app.calls[1].options.body),{mediaRef:'owned-collection-ref',scope:'collection'});
+});
+
+test('Empty previews cannot submit and ordinary movie previews do not expand to collections',async()=>{
+  const app = frontend(()=>({previewId:'empty-preview',cost:0,items:[]}));
+  app.run('bootstrap.authenticated = true');
+  await app.run("prepareMediaProposal('single-ref',{title:'Single movie'})");
+  assert.deepEqual(JSON.parse(app.calls[0].options.body),{mediaRef:'single-ref'});
+  assert.match(app.element('#confirm-body').innerHTML,/id="confirm-action" disabled/);
+  assert.match(app.element('#confirm-body').innerHTML,/There are no missing items/);
+  await app.element('#confirm-action').onclick();
+  assert.equal(app.calls.length,1);
+});
 
 test('Every supported detail identity opens a durable title route with safe browse context',()=>{
   const app = frontend();

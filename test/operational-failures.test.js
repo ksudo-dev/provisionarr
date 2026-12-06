@@ -393,6 +393,7 @@ test('stale accepted requests are reconciled against the ARR library before dupl
     const target = new URL(request.url, 'http://fixture');
     if (target.pathname === '/api/v3/movie/lookup') return response.end('[{"title":"Stale Movie","year":2025,"tmdbId":123}]');
     if (target.pathname === '/api/v3/movie' && request.method === 'GET') return response.end('[]');
+    if (target.pathname === '/api/v3/queue') return response.end(JSON.stringify({records:[]}));
     if (target.pathname === '/api/v3/rootfolder') return response.end('[{"path":"/movies"}]');
     if (target.pathname === '/api/v3/qualityprofile') return response.end('[{"id":1,"name":"Any"}]');
     if (target.pathname === '/api/v3/movie' && request.method === 'POST') {
@@ -543,13 +544,16 @@ test('allowance requests deduplicate, notify once, and dispatch one linked movie
   const quota=await (await fetch(`${fixture.base}/api/quota`,{headers:{cookie:user.cookie}})).json();assert.equal(quota.usage.windows.hourly.used,0);assert.equal(quota.usage.windows.hourly.grantCovered,1);
 });
 
-test('ordinary season requests monitor and search only fresh missing episode identities', async t => {
+test('ordinary season requests monitor and search missing monitored and unmonitored episodes without active downloads', async t => {
   const sonarrPort=await unusedPort(),calls=[];let libraryReads=0;
   const sonarr=require('node:http').createServer(async(request,response)=>{response.setHeader('content-type','application/json');const target=new URL(request.url,'http://fixture'),body=await new Promise(resolve=>{let value='';request.on('data',chunk=>value+=chunk);request.on('end',()=>resolve(value?JSON.parse(value):null));});calls.push({method:request.method,path:target.pathname,body});if(target.pathname==='/api/v3/series/lookup')return response.end('[{"id":20,"title":"Finite Show","year":2026,"tvdbId":808,"seasons":[{"seasonNumber":1,"statistics":{"totalEpisodeCount":4}}]}]');if(target.pathname==='/api/v3/series'&&request.method==='GET'){libraryReads++;return response.end(libraryReads===1?'[]':'[{"id":20,"title":"Finite Show","tvdbId":808,"seasons":[{"seasonNumber":1,"monitored":false}]}]');}if(target.pathname==='/api/v3/queue')return response.end('{"records":[]}');if(target.pathname==='/api/v3/episode'&&request.method==='GET')return response.end('[{"id":1,"seasonNumber":1,"episodeNumber":1,"hasFile":true,"monitored":true},{"id":2,"seasonNumber":1,"episodeNumber":2,"hasFile":false,"monitored":true},{"id":3,"seasonNumber":1,"episodeNumber":3,"hasFile":false,"monitored":false},{"id":4,"seasonNumber":1,"episodeNumber":4,"hasFile":false,"monitored":false}]');if(target.pathname==='/api/v3/episode/monitor'&&request.method==='PUT')return response.end('{}');if(target.pathname==='/api/v3/command'&&request.method==='POST'){response.statusCode=201;return response.end('{"id":9}');}response.end('[]');});
   await new Promise(resolve=>sonarr.listen(sonarrPort,'127.0.0.1',resolve));t.after(()=>sonarr.close());
   const fixture=await startFixture(t,{SONARR_URL:`http://127.0.0.1:${sonarrPort}`},{pauseRequestsWhenStorageLow:false,userActiveRequestLimit:5,userRequestLimitHourly:10,userRequestLimit12Hours:10,userRequestLimit24Hours:10}),user=await login(fixture.base,'testarr');
-  const search=await (await fetch(`${fixture.base}/api/search?q=Finite%20Show%20season%201`,{headers:{cookie:user.cookie}})).json();assert.ok(search.results?.[0],JSON.stringify(search));const response=await fetch(`${fixture.base}/api/requests`,{method:'POST',headers:{'content-type':'application/json',cookie:user.cookie,'x-csrf-token':user.csrf},body:JSON.stringify({mediaRef:search.results[0].mediaRef,idempotencyKey:'finite-season'})});assert.equal(response.status,201);const result=await response.json();assert.equal(result.quotaCost,2);assert.deepEqual(result.episodeIds,[3,4]);
-  assert.deepEqual(calls.find(call=>call.path==='/api/v3/episode/monitor')?.body,{episodeIds:[3,4],monitored:true});assert.deepEqual(calls.find(call=>call.path==='/api/v3/command'&&call.method==='POST')?.body,{name:'EpisodeSearch',episodeIds:[3,4]});assert.equal(calls.some(call=>call.path==='/api/v3/series/20'&&call.method==='PUT'),false);
+  const search=await (await fetch(`${fixture.base}/api/search?q=Finite%20Show%20season%201`,{headers:{cookie:user.cookie}})).json();assert.ok(search.results?.[0],JSON.stringify(search));const response=await fetch(`${fixture.base}/api/requests`,{method:'POST',headers:{'content-type':'application/json',cookie:user.cookie,'x-csrf-token':user.csrf},body:JSON.stringify({mediaRef:search.results[0].mediaRef,idempotencyKey:'finite-season'})});assert.equal(response.status,201);const result=await response.json();assert.equal(result.quotaCost,3);assert.deepEqual(result.episodeIds,[2,3,4]);
+  assert.deepEqual(calls.find(call=>call.path==='/api/v3/episode/monitor')?.body,{episodeIds:[2,3,4],monitored:true});assert.deepEqual(calls.find(call=>call.path==='/api/v3/command'&&call.method==='POST')?.body,{name:'EpisodeSearch',episodeIds:[2,3,4]});assert.equal(calls.some(call=>call.path==='/api/v3/series/20'&&call.method==='PUT'),false);
+  const owner=await login(fixture.base,'owner');
+  const repeat=await fetch(`${fixture.base}/api/requests`,{method:'POST',headers:{'content-type':'application/json',cookie:owner.cookie,'x-csrf-token':owner.csrf},body:JSON.stringify({mediaRef:search.results[0].mediaRef})});
+  const repeated=await repeat.json();assert.equal(repeated.accepted,false);assert.equal(repeated.requestId,undefined);assert.equal(calls.filter(call=>call.path==='/api/v3/command'&&call.method==='POST').length,1);
 });
 
 test('All seasons previews missing regular episodes and rechecks the confirmed scope', async t => {
@@ -571,7 +575,7 @@ test('All seasons previews missing regular episodes and rechecks the confirmed s
     if(url.pathname==='/api/v3/series')return send([show]);
     if(url.pathname==='/api/v3/series/20')return send(show);
     if(url.pathname==='/api/v3/episode')return send(episodes);
-    if(url.pathname==='/api/v3/queue')return send({records:[]});
+    if(url.pathname==='/api/v3/queue')return send({records:[{seriesId:20,episodeId:4,status:'downloading'}]});
     return send([]);
   });
   await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));t.after(()=>upstream.close());

@@ -18,6 +18,7 @@ const {createTraktDiscovery} = require('./lib/trakt-discovery');
 const traktDiscovery = createTraktDiscovery({clientIdFile:process.env.PROVISIONARR_TRAKT_CLIENT_ID_FILE});
 const requestNotifications = require('./lib/request-notifications');
 const {mediaIdentities, createOwnedMatcher} = require('./lib/owned-media');
+const {createMovieCollections} = require('./lib/movie-collections');
 const {WINDOWS:QUOTA_WINDOWS, quotaLimit, policyFor:quotaPolicyFor, createQuotaStore} = require('./lib/request-quotas');
 
 const ROOT = __dirname;
@@ -128,6 +129,7 @@ const services = {
 
 const ORCHESTRATION_SERVICE_IDS = Object.freeze(['sonarr', 'radarr']);
 const API_KEY_CONNECTION_IDS = Object.freeze(['sonarr', 'radarr', 'prowlarr']);
+const movieCollections = createMovieCollections({radarr: endpoint => api(services.radarr, endpoint), tmdb: tmdbDiscovery.configured()?(endpoint,options) => tmdbDiscovery.collectionData(endpoint,options):undefined});
 
 function loadOrchestrationConnections() {
   try {
@@ -994,7 +996,7 @@ async function requestHistory() {
     try{const response=await api(services.sonarr,`/api/v3/episode?seriesId=${encodeURIComponent(id)}`);if(response.status>=200&&response.status<300&&Array.isArray(response.data))episodeStates.set(id,new Map(response.data.map(episode=>[Number(episode.id),episode])));}catch{}
   }));
   let changed=false;
-  const result=records.map(item=>{if(item.status==='pending_approval')return {...item,displayStatus:'pending_approval',stage:0,progress:0};const entry=Object.values(data).find(x=>x.s.label===item.service); if(!entry)return {...item,displayStatus:item.status||'accepted'}; let current=item.arrId?entry.library.find(x=>x.id===item.arrId):null; if(!current){current=entry.library.find(x=>normalized(x.title)===normalized(item.title)); if(current&&!item.arrId){item.arrId=current.id;changed=true;}}
+  const result=records.map(item=>{if(item.reconciliationRequired)return {...item,displayStatus:'failed',stage:-1,progress:0};if(item.status==='pending_approval')return {...item,displayStatus:'pending_approval',stage:0,progress:0};const entry=Object.values(data).find(x=>x.s.label===item.service); if(!entry)return {...item,displayStatus:item.status||'accepted'}; let current=item.arrId?entry.library.find(x=>x.id===item.arrId):null; if(!current){current=entry.library.find(x=>normalized(x.title)===normalized(item.title)); if(current&&!item.arrId){item.arrId=current.id;changed=true;}}
     if(!current){if(!entry.libraryUnavailable&&requestCanBeStale(item)&&['accepted','waiting'].includes(String(item.status))){item.status='stale';changed=true;}return {...item,notificationUnavailable:Boolean(entry.unavailable),displayStatus:item.status||'accepted',stage:requestStage(item.status||'waiting'),progress:0};}
     const isSeries=entry.s.type==='series',queue=requestNotifications.requestQueue(item,current,entry.queue,isSeries);
     const q=queue.find(requestNotifications.failedQueueItem)||queue.find(x=>x.status==='downloading')||queue[0];
@@ -1002,7 +1004,8 @@ async function requestHistory() {
     const statistics=isSeries&&season!=null?current.seasons?.find(x=>Number(x.seasonNumber)===Number(season))?.statistics:current.statistics;
     const scoped=isSeries&&Array.isArray(item.episodeIds),episodeState=episodeStates.get(item.arrId);
     const files=scoped?item.episodeIds.length>0&&item.episodeIds.every(id=>episodeState?.get(Number(id))?.hasFile):isSeries?Number(statistics?.episodeCount)>0&&Number(statistics?.episodeFileCount)>=Number(statistics?.episodeCount):Boolean(current.movieFileId||current.hasFile);
-    let displayStatus=files?'available':'waiting';
+    if(files&&!item.completedAt){item.completedAt=new Date().toISOString();changed=true;}
+    let displayStatus=files?'available':item.completedAt?'stale':'waiting';
     if(q){if(requestNotifications.failedQueueItem(q))displayStatus='failed';else if(q.status==='downloading')displayStatus='downloading';else if(q.status==='completed'||['importing','importPending'].includes(q.trackedDownloadState))displayStatus='importing';else displayStatus='queued';}
     const size=Number(q?.size||0),left=Number(q?.sizeleft||0),progress=size?Math.max(0,Math.min(100,Math.round((1-left/size)*100))):displayStatus==='available'?100:0;
     return {...item,notificationUnavailable:Boolean(entry.unavailable||scoped&&!episodeState),displayStatus,...(isSeries?{failureSummaries:requestNotifications.failureSummaries(queue)}:{}),stage:requestStage(displayStatus),progress,updatedAt:q?.estimatedCompletionTime||item.createdAt||null,quality:q?.quality?.quality?.name||null};});
@@ -1522,7 +1525,7 @@ async function titleDetails(type,source,id,user) {
     }catch{report(service.id,'Request eligibility could not be verified.');}
   }
   if(!item.title)throw titleError(errors.length?'Title details are temporarily unavailable.':'That title was not found.',errors.length?502:404);
-  let availability=titleAvailability(embyRaw?type==='series'?'unknown':embyHasFile(embyRaw)?'available':'unknown':!libraryChecked?'unknown':arrRaw?.hasFile?'available':arrRaw?'monitored':arrChecked?'missing':'unknown');
+  let availability=titleAvailability(embyRaw?type==='series'?'unknown':embyHasFile(embyRaw)?'available':'unknown':!libraryChecked?'unknown':arrRaw?.hasFile?'available':arrRaw?(arrRaw.monitored===false?'missing':'monitored'):arrChecked?'missing':'unknown');
   const seasonMap=new Map(),episodeMap=new Map();
   function season(number,metadata={}){if(!Number.isInteger(number)||number<0)return null;const previous=seasonMap.get(number)||{seasonNumber:number,name:number===0?'Specials':`Season ${number}`,episodeCount:0,episodes:[]};const value={...previous,...metadata};seasonMap.set(number,value);return value;}
   for(const entry of item.seasons||[])season(Number(entry.seasonNumber),{name:entry.name||entry.seasonTitle||(Number(entry.seasonNumber)===0?'Specials':`Season ${entry.seasonNumber}`),overview:entry.overview||'',poster:entry.poster||null,episodeCount:Number(entry.episodeCount||entry.statistics?.totalEpisodeCount)||0});
@@ -1549,11 +1552,13 @@ async function titleDetails(type,source,id,user) {
   if(type==='series'&&seasons.length){const all=seasons.every(entry=>entry.availability.status==='available'),any=seasons.some(entry=>entry.availableEpisodeCount>0);availability=titleAvailability(all?'available':any?'partial':availability.status);}
   if(owner&&embyRaw&&type==='movie')storage.push(...titleStorage(embyRaw,'Emby'));
   if(owner&&arrRaw?.movieFile)storage.push(...titleStorage(arrRaw.movieFile,'Radarr'));
-  const requestable=Boolean(requestItem)&&libraryChecked&&!embyRaw&&!arrRaw;
+  const requestable=Boolean(requestItem)&&libraryChecked&&!embyRaw&&(!arrRaw||type==='movie'&&!arrRaw.hasFile);
   const card=mediaCard({...requestItem,...item,requestable,requestUnavailableReason:!libraryChecked?'Emby availability could not be checked.':embyRaw?'This title is already in the library.':arrRaw?'This title is already monitored.':'Request eligibility could not be verified.'});
   const allSeasons=type==='series'?mediaCard({...requestItem,...item,allSeasons:true,seasonNumber:null,seasonTitle:'All seasons',requestable:Boolean(requestItem)&&libraryChecked&&seasons.some(entry=>entry.seasonNumber>0&&entry.availability.status!=='available'),requestUnavailableReason:'No requestable seasons are currently available.'}):null;
   const requests=loadRequests().filter(request=>request.requestedBy===user.id&&request.service===service.label&&(arrRaw&&String(request.arrId)===String(arrRaw.id)||request.requestItem&&sameTitleIdentity({...request.requestItem,kind:type},item))).map(request=>({id:request.id,status:request.displayStatus||request.status,seasonNumber:request.requestedSeason??null,requestedSeason:request.requestedSeason??null,createdAt:request.createdAt}));
-  const result={status:errors.length?'partial':'ready',sources:[...(embyRaw?['emby']:[]),...(item.attribution?['tmdb']:[]),...(arrRaw?[service.id]:[])],item:{...card,runtimeMinutes:item.runtimeMinutes||arrRaw?.runtime||null,genreNames:item.genreNames||arrRaw?.genres||[],tagline:item.tagline||'',cast:item.cast||[],contentRating:item.contentRating||arrRaw?.certification||null,studioNames:item.studioNames||[]},availability,seasons,allSeasons,requests,errors};
+  let collectionRef=null;
+  if(type==='movie'&&item.tmdbId&&libraryChecked&&arrChecked){collectionRef=crypto.randomBytes(18).toString('base64url');setBounded(mediaRefs,collectionRef,{item:{...requestItem,...item,collectionOnly:true},expires:Date.now()+15*60*1000},MAP_LIMITS.mediaRefs);}
+  const result={status:errors.length?'partial':'ready',sources:[...(embyRaw?['emby']:[]),...(item.attribution?['tmdb']:[]),...(arrRaw?[service.id]:[])],item:{...card,tmdbId:item.tmdbId||null,collectionRef,runtimeMinutes:item.runtimeMinutes||arrRaw?.runtime||null,genreNames:item.genreNames||arrRaw?.genres||[],tagline:item.tagline||'',cast:item.cast||[],contentRating:item.contentRating||arrRaw?.certification||null,studioNames:item.studioNames||[]},availability,seasons,allSeasons,requests,errors};
   if(item.attribution)result.attribution=item.attribution;
   if(owner)result.storage=storage.filter((row,index,rows)=>rows.findIndex(other=>other.path===row.path)===index);
   return result;
@@ -1590,15 +1595,54 @@ function diagnostics() { let version='development';try{version=JSON.parse(fs.rea
 function loadRequests() { try { return JSON.parse(fs.readFileSync(requestLog,'utf8')); } catch { return []; } }
 function writeRequests(items) { atomicWriteJson(requestLog,items.slice(0,500)); }
 function saveRequest(item) { const items=loadRequests(); items.unshift({id:item.id||crypto.randomUUID(),createdAt:item.createdAt||new Date().toISOString(),...item}); writeRequests(items); }
-function requestActiveCount(history,userId) { return history.filter(x=>x.requestedBy===userId&&!['available','failed','error','stale','pending_approval'].includes(String(x.displayStatus||x.status))).length; }
+function requestActiveCount(history,userId) { return history.filter(x=>x.requestedBy===userId&&!x.completedAt&&!['available','failed','error','stale','pending_approval'].includes(String(x.displayStatus||x.status))).length; }
 async function quotaStatus(user,history=null) { const records=history||await requestHistory(),policy=quotaPolicyFor(user,runtimeSettings),usage=quotaStore.summary(user.id,policy,requestActiveCount(records,user.id));return {policy,usage,pendingAllowanceRequest:quotaStore.listAllowanceRequests().filter(item=>item.userId===user.id&&item.state==='pending').sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt))[0]||null}; }
 async function requestPolicyFor(user,{ownerApproved=false,ignoreRequestId=null}={}) { if(user?.role==='owner')return {startNow:true,active:0};const disk=diskStatus();if(runtimeSettings.pauseRequestsWhenStorageLow!==false&&disk.low)return {startNow:false,reason:'storage_low',message:'Storage is currently limited, so your request is waiting for the system administrator; no request was sent to Sonarr or Radarr.'};if(runtimeSettings.userAutoApprove===false&&!ownerApproved)return {startNow:false,reason:'approval_required',message:'Your request is waiting for the system administrator.'};const history=(await requestHistory()).filter(record=>record.id!==ignoreRequestId),policy=quotaPolicyFor(user,runtimeSettings),active=requestActiveCount(history,user.id);if(active>=policy.active.limit)return {startNow:false,reason:'allotment_reached',message:`You already have ${active} active request${active===1?'':'s'}. This request is waiting for the system administrator.`,active,history};return {startNow:true,remaining:Math.max(0,policy.active.limit-active-1),active,history}; }
 function requestRecordItem(item) { return {title:item.title,kind:item.kind,serviceId:item.serviceId,year:item.year,tvdbId:item.tvdbId,tmdbId:item.tmdbId,seasons:item.seasons||[],allSeasons:item.allSeasons===true,seasonNumber:item.seasonNumber??null,seasonTitle:item.seasonTitle||null,arrId:item.arrId||null}; }
-function queuePendingRequest(item,user,policy) { const records=loadRequests(),existing=records.find(record=>record.requestedBy===user.id&&record.status==='pending_approval'&&record.service===(services[item.serviceId]?.label||item.service)&&titleKey(record.title)===titleKey(item.title)&&Number(record.requestedSeason??-1)===Number(item.seasonNumber??-1));if(existing){existing.holdReason=policy.reason;existing.quota=policy.quota||existing.quota||null;writeRequests(records);return {ok:true,accepted:false,pendingApproval:true,requestId:existing.id,title:item.title,message:policy.message,holdReason:existing.holdReason,quota:existing.quota||null,deduplicated:true};}const record={id:crypto.randomUUID(),title:item.title,service:services[item.serviceId]?.label||item.service,createdAt:new Date().toISOString(),status:'pending_approval',displayStatus:'pending_approval',allSeasons:item.allSeasons===true,requestedSeason:item.seasonNumber??null,requestedBy:user.id,requestedByName:user.displayName||user.username,holdReason:policy.reason,quota:policy.quota||null,requestItem:requestRecordItem(item)};saveRequest(record);return {ok:true,accepted:false,pendingApproval:true,requestId:record.id,title:item.title,message:policy.message,holdReason:policy.reason,quota:policy.quota||null,allowanceRequestHref:policy.reason==='quota_reached'?'#/allowances':null}; }
-async function withRequestAdmission(user,operation) { const key=String(user?.id||'unknown'),previous=requestAdmissionLocks.get(key)||Promise.resolve();let release;const gate=new Promise(resolve=>{release=resolve}),tail=previous.then(()=>gate);requestAdmissionLocks.set(key,tail);await previous;try{return await operation();}finally{release();if(requestAdmissionLocks.get(key)===tail)requestAdmissionLocks.delete(key);} }
+function queuePendingRequest(item,user,policy) { const records=loadRequests(),existing=records.find(record=>record.requestedBy===user.id&&record.status==='pending_approval'&&record.service===(services[item.serviceId]?.label||item.service)&&sameRequestIdentity(record,item)&&Number(record.requestedSeason??-1)===Number(item.seasonNumber??-1));if(existing){existing.holdReason=policy.reason;existing.quota=policy.quota||existing.quota||null;writeRequests(records);return {ok:true,accepted:false,pendingApproval:true,requestId:existing.id,title:item.title,message:policy.message,holdReason:existing.holdReason,quota:existing.quota||null,deduplicated:true};}const record={id:crypto.randomUUID(),title:item.title,service:services[item.serviceId]?.label||item.service,createdAt:new Date().toISOString(),status:'pending_approval',displayStatus:'pending_approval',allSeasons:item.allSeasons===true,requestedSeason:item.seasonNumber??null,requestedBy:user.id,requestedByName:user.displayName||user.username,holdReason:policy.reason,quota:policy.quota||null,requestItem:requestRecordItem(item)};saveRequest(record);return {ok:true,accepted:false,pendingApproval:true,requestId:record.id,title:item.title,message:policy.message,holdReason:policy.reason,quota:policy.quota||null,allowanceRequestHref:policy.reason==='quota_reached'?'#/allowances':null}; }
+async function withRequestAdmission(user,operation) { const key='arr-admission',previous=requestAdmissionLocks.get(key)||Promise.resolve();let release;const gate=new Promise(resolve=>{release=resolve}),tail=previous.then(()=>gate);requestAdmissionLocks.set(key,tail);await previous;try{return await operation();}finally{release();if(requestAdmissionLocks.get(key)===tail)requestAdmissionLocks.delete(key);} }
 function canonicalRequestIdentity(item) { if(item.kind==='movie')return `movie:${item.tmdbId||item.arrId||titleKey(item.title)}`;return `series:${item.tvdbId||item.arrId||titleKey(item.title)}:season:${item.seasonNumber}`; }
+async function requestQueueRows(service) {
+  const rows=[];
+  for(let page=1;page<=20;page++){
+    const response=await api(service,`/api/v3/queue?page=${page}&pageSize=250&includeUnknown${service.id==='radarr'?'Movie':'Series'}Items=true`);
+    if(response.status<200||response.status>=300||!Array.isArray(response.data?.records))throw Object.assign(new Error('The download queue could not be checked. Refresh before requesting.'),{statusCode:502,code:'REQUEST_STATE_UNKNOWN'});
+    rows.push(...response.data.records);
+    const total=response.data.totalRecords;
+    if(total===undefined&&response.data.records.length<250||Number.isInteger(total)&&rows.length>=total)return rows;
+    if(!response.data.records.length)break;
+  }
+  throw Object.assign(new Error('The complete download queue could not be checked.'),{statusCode:502,code:'REQUEST_STATE_UNKNOWN'});
+}
+async function movieRequestInventory() {
+  const [response,queue,library]=await Promise.all([api(services.radarr,services.radarr.library),requestQueueRows(services.radarr),EMBY_URL&&EMBY_API_KEY?embyLibrary():Promise.resolve({connected:true,items:[]})]);
+  if(response.status<200||response.status>=300||!Array.isArray(response.data)||!library.connected)throw Object.assign(new Error('Movie availability could not be verified.'),{statusCode:502,code:'REQUEST_STATE_UNKNOWN'});
+  return {movies:response.data,queue,library:library.items||[]};
+}
+function movieRequestState(item,inventory) {
+  const id=Number(item.tmdbId);
+  if(!Number.isSafeInteger(id)||id<1)throw Object.assign(new Error('An exact movie identity is required.'),{statusCode:409,code:'REQUEST_IDENTITY_UNKNOWN'});
+  const existing=inventory.movies.find(row=>Number(row.tmdbId)===id)||null;
+  const owned=inventory.library.some(row=>row.kind==='movie'&&Number(row.tmdbId)===id);
+  const completed=new Set(loadRequests().filter(row=>row.completedAt).map(row=>row.id));
+  const recentlyAdmitted=quotaStore.load().admissions.some(row=>row.metadata?.service==='radarr'&&Number(row.metadata?.tmdbId)===id&&(['reserved','dispatching','uncertain'].includes(row.state)||row.state==='accepted'&&!completed.has(row.requestId)&&Date.now()-Date.parse(row.acceptedAt)<5*60*1000));
+  const status=existing?.hasFile||owned?'available':existing&&inventory.queue.some(row=>Number(row.movieId)===Number(existing.id))?'downloading':recentlyAdmitted?'requested':'requestable';
+  return {existing,status,cost:status==='requestable'?1:0,identities:status==='requestable'?[`movie:${id}`]:[],episodeIds:[]};
+}
+async function collectionRequestPlan(item,refresh=false) {
+  const collection=await movieCollections.resolve({tmdbId:Number(item.tmdbId),refresh});
+  if(!collection)throw Object.assign(new Error('No verified movie collection is available for this title.'),{statusCode:409,code:'COLLECTION_NOT_FOUND'});
+  const inventory=await movieRequestInventory(),items=collection.movies.map(movie=>{
+    const state=movieRequestState(movie,inventory),date=Date.parse(movie.releaseDate||'');
+    const released=Number.isFinite(date)?date<=Date.now():state.existing?.isAvailable===true;
+    const status=state.status!=='requestable'?state.status:movie.excluded?'excluded':!released?'unreleased':'requestable';
+    return {...movie,status,arrId:state.existing?.id||null,kind:'movie',serviceId:'radarr'};
+  });
+  return {collectionName:collection.name,collectionId:collection.id,items,cost:items.filter(row=>row.status==='requestable').length,identities:items.filter(row=>row.status==='requestable').map(row=>`movie:${row.tmdbId}`)};
+}
 async function episodeQuotaPlan(item) {
-  if(item.kind!=='series')return {cost:1,identities:[canonicalRequestIdentity(item)],episodeIds:[],existing:null};
+  if(item.requestCollection===true)return collectionRequestPlan(item);
+  if(item.kind!=='series')return movieRequestState(item,await movieRequestInventory());
   const allSeasons=item.allSeasons===true,season=Number(item.seasonNumber);
   if(!allSeasons&&(item.seasonNumber==null||!Number.isInteger(season)||season<0))throw Object.assign(new Error('Choose a season or All seasons so its missing episodes can be counted.'),{statusCode:409,code:'QUOTA_SCOPE_UNKNOWN'});
   const selected=row=>allSeasons?Number(row.seasonNumber)>0:Number(row.seasonNumber)===season;
@@ -1608,7 +1652,9 @@ async function episodeQuotaPlan(item) {
     if(response.status<200||response.status>=300||!Array.isArray(response.data))throw Object.assign(new Error('Sonarr episode details are unavailable. Refresh and try again.'),{statusCode:502,code:'QUOTA_SCOPE_UNKNOWN'});
     const scope=response.data.filter(selected);
     if(!scope.length||scope.some(row=>!Number.isInteger(Number(row.id))||Number(row.id)<1))throw Object.assign(new Error('Sonarr returned incomplete episode identities.'),{statusCode:502,code:'QUOTA_SCOPE_UNKNOWN'});
-    const episodes=scope.filter(row=>!row.hasFile&&!row.monitored&&(!row.airDateUtc||Date.parse(row.airDateUtc)<=Date.now()));
+    const queue=await requestQueueRows(services.sonarr),queued=row=>queue.some(entry=>Number(entry.seriesId)===Number(existing.id)&&(!entry.episodeId||Number(entry.episodeId)===Number(row.id)));
+    const admissions=quotaStore.load().admissions,held=row=>admissions.some(entry=>entry.identities?.includes(`sonarr:episode:${row.id}`)&&(['reserved','dispatching','uncertain'].includes(entry.state)||entry.state==='accepted'&&Date.now()-Date.parse(entry.acceptedAt)<5*60*1000));
+    const episodes=scope.filter(row=>!row.hasFile&&!queued(row)&&!held(row)&&(!row.airDateUtc||Date.parse(row.airDateUtc)<=Date.now()));
     return {cost:episodes.length,identities:episodes.map(row=>`sonarr:episode:${row.id}`),episodeIds:episodes.map(row=>Number(row.id)),existing};
   }
   const rows=(item.seasons||[]).filter(selected),identities=[];
@@ -1622,10 +1668,36 @@ async function episodeQuotaPlan(item) {
   return {cost:identities.length,identities,episodeIds:[],existing:null,expectedCount:identities.length};
 }
 function quotaPlanSignature(plan) { return crypto.createHash('sha256').update(JSON.stringify([...plan.identities].sort())).digest('hex'); }
-function duplicateRequest(item,user,ignoreRequestId=null) { const service=services[item.serviceId];return loadRequests().find(record=>record.id!==ignoreRequestId&&record.requestedBy===user.id&&record.service===service?.label&&titleKey(record.title)===titleKey(item.title)&&Number(record.requestedSeason??-1)===Number(item.seasonNumber??-1)&&!['failed','error','stale'].includes(String(record.displayStatus||record.status))); }
+async function submitCollectionRequest(req,ref,user,operationId) {
+  if(ref.submission)return ref.submission;
+  if(ref.submitting)return ref.submitting;
+  ref.submitting=(async()=>{
+    const plan=await collectionRequestPlan(ref.item,true);
+    if(quotaPlanSignature(plan)!==ref.preview.signature||plan.collectionId!==ref.preview.collectionId)throw Object.assign(new Error('The missing collection movies changed. Review the updated list before confirming.'),{statusCode:409,code:'REQUEST_SCOPE_CHANGED'});
+    const results=[];
+    for(const item of plan.items.filter(row=>row.status==='requestable')){
+      try{
+        const result=await submitRequest(req,item,user,'collection_movie_requested',{operationId:crypto.createHash('sha256').update(`${operationId}:${item.tmdbId}`).digest('hex')});
+        results.push({tmdbId:item.tmdbId,title:item.title,...result});
+      }catch{
+        results.push({tmdbId:item.tmdbId,title:item.title,accepted:false,needsAttention:true,message:'This movie could not be confirmed. The administrator can review its request before retrying.'});
+      }
+    }
+    const accepted=results.filter(row=>row.accepted).length,pending=results.filter(row=>row.pendingApproval).length,failed=results.filter(row=>row.needsAttention).length;
+    ref.submission={ok:true,accepted:accepted>0,pendingApproval:pending>0,needsAttention:failed>0,results,message:`${accepted} movie request${accepted===1?'':'s'} accepted; ${pending} awaiting approval; ${failed} need attention. Existing files and active downloads were skipped.`};
+    return ref.submission;
+  })();
+  try{return await ref.submitting;}finally{ref.submitting=null;}
+}
+function sameRequestIdentity(record,item) {
+  const key=item.kind==='movie'?'tmdbId':'tvdbId',identity=record[key]||record.requestItem?.[key];
+  if(identity&&item[key])return Number(identity)===Number(item[key]);
+  return Boolean(record.arrId&&item.arrId&&Number(record.arrId)===Number(item.arrId));
+}
+function duplicateRequest(item,user,ignoreRequestId=null) { const service=services[item.serviceId];return loadRequests().find(record=>record.id!==ignoreRequestId&&record.requestedBy===user.id&&record.service===service?.label&&sameRequestIdentity(record,item)&&!record.completedAt&&Number(record.requestedSeason??-1)===Number(item.seasonNumber??-1)&&!['available','failed','error','stale'].includes(String(record.displayStatus||record.status))); }
 function acceptReconciledAdmission(admission,arrId,episodeIds=[]) {
   const records=loadRequests(),existing=admission.requestId?records.find(record=>record.id===admission.requestId):null,requestId=existing?.id||crypto.randomUUID(),service=services[admission.metadata?.service];
-  const record={id:requestId,title:admission.metadata?.title||'Recovered request',service:service?.label||admission.metadata?.service||'ARR',createdAt:existing?.createdAt||new Date().toISOString(),status:'accepted',displayStatus:'accepted',arrId,allSeasons:admission.metadata?.allSeasons===true,requestedSeason:admission.metadata?.seasonNumber??null,seasonNumber:admission.metadata?.seasonNumber??null,requestedBy:admission.userId,requestedByName:existing?.requestedByName||null,episodeIds};
+  const record={id:requestId,reconciliationRequired:false,failureReason:null,tmdbId:admission.metadata?.tmdbId||null,tvdbId:admission.metadata?.tvdbId||null,title:admission.metadata?.title||'Recovered request',service:service?.label||admission.metadata?.service||'ARR',createdAt:existing?.createdAt||new Date().toISOString(),status:'accepted',displayStatus:'accepted',arrId,allSeasons:admission.metadata?.allSeasons===true,requestedSeason:admission.metadata?.seasonNumber??null,seasonNumber:admission.metadata?.seasonNumber??null,requestedBy:admission.userId,requestedByName:existing?.requestedByName||null,episodeIds};
   if(existing)writeRequests(records.map(item=>item.id===existing.id?{...item,...record}:item));else saveRequest(record);
   return quotaStore.transition(admission.id,'accepted',{arrId,requestId,reconciledAt:new Date().toISOString(),reconciliation:'canonical_arr_match'});
 }
@@ -1641,6 +1713,14 @@ async function reconcileQuotaAdmission(admission) {
   catch { return {state:admission.state,admission,guidance:`${service.label} inventory is unavailable; the admission remains charged.`}; }
   if(service.id==='radarr'){
     const tmdbId=Number(metadata.tmdbId||String(admission.identities?.[0]||'').split(':')[1]),match=library.find(row=>Number.isFinite(tmdbId)&&Number(row.tmdbId)===tmdbId)||library.find(row=>metadata.arrId&&Number(row.id)===Number(metadata.arrId));
+    if(match&&metadata.existing&&!match.hasFile){
+      try{
+        const queue=await requestQueueRows(service);
+        const command=admission.searchCommandId?await api(service,`/api/v3/command/${admission.searchCommandId}`):null;
+        const searched=command?.status===200&&['queued','started','completed'].includes(command.data?.status)&&command.data?.body?.movieIds?.includes(Number(match.id));
+        if(!searched&&!queue.some(row=>Number(row.movieId)===Number(match.id)))return {state:admission.state,admission,guidance:'The movie already existed. Monitoring alone does not confirm a search; the admission remains held for owner review.'};
+      }catch{return {state:admission.state,admission,guidance:'The movie search outcome could not be verified; the admission remains held.'};}
+    }
     if(match){const accepted=acceptReconciledAdmission(admission,match.id,[]);return {state:'accepted',admission:accepted,guidance:'Radarr contains the exact movie; no second request was sent.'};}
     const released=quotaStore.transition(admission.id,'released',{reconciledAt:new Date().toISOString(),reconciliation:'canonical_arr_absent'});return {state:'released',admission:released,guidance:'Radarr confirms the exact movie is absent. Quota was released; retry with a new idempotency key.'};
   }
@@ -1652,6 +1732,14 @@ async function reconcileQuotaAdmission(admission) {
   const exactIds=(admission.identities||[]).map(identity=>/^sonarr:episode:(\d+)$/.exec(identity)?.[1]).filter(Boolean).map(Number);
   const targets=exactIds.length?exactIds.map(id=>episodes.find(row=>Number(row.id)===id)).filter(Boolean):episodes.filter(row=>metadata.allSeasons===true?Number(row.seasonNumber)>0:Number(row.seasonNumber)===Number(metadata.seasonNumber));
   if(!targets.length||(exactIds.length&&targets.length!==exactIds.length))return {state:admission.state,admission,guidance:'Sonarr did not return every exact episode identity; the admission remains charged for owner review.'};
+  if(metadata.searchRequired&&!targets.every(row=>row.hasFile)){
+    try{
+      const command=admission.searchCommandId?await api(service,`/api/v3/command/${admission.searchCommandId}`):null;
+      const searched=command?.status===200&&['queued','started','completed'].includes(command.data?.status)&&targets.every(row=>command.data?.body?.episodeIds?.includes(Number(row.id)));
+      const queue=searched?[]:await requestQueueRows(service);
+      if(!searched&&!targets.every(row=>row.hasFile||queue.some(entry=>Number(entry.episodeId)===Number(row.id))))return {state:admission.state,admission,guidance:'Episode monitoring alone does not confirm a search. The request remains held for owner review.'};
+    }catch{return {state:admission.state,admission,guidance:'The episode search outcome could not be verified; the admission remains held.'};}
+  }
   if(targets.every(row=>row.hasFile||row.monitored)){const accepted=acceptReconciledAdmission(admission,series.id,targets.map(row=>Number(row.id)));return {state:'accepted',admission:accepted,guidance:'Sonarr confirms every charged episode is available or monitored; no second request was sent.'};}
   if(targets.every(row=>!row.monitored)){const released=quotaStore.transition(admission.id,'released',{reconciledAt:new Date().toISOString(),reconciliation:'episodes_unmonitored'});return {state:'released',admission:released,guidance:'Sonarr confirms none of the charged episodes is monitored. Quota was released; retry with a new idempotency key.'};}
   return {state:admission.state,admission,guidance:'Sonarr reports a partial episode outcome. The admission remains charged for owner review.'};
@@ -1668,16 +1756,22 @@ async function submitRequest(req,item,user,auditAction='request_submitted',optio
     try { plan=await episodeQuotaPlan(item); }
     catch(error){const pending=queuePendingRequest(item,user,{reason:'quota_scope_unknown',message:error.message,quota:{cost:null,blockedWindows:[]}});audit(req,'request_held',{title:item.title,userId:user.id,reason:'quota_scope_unknown'});return pending;}
     if(options.expectedScope&&quotaPlanSignature(plan)!==options.expectedScope)throw Object.assign(new Error('The missing episodes changed. Open the request again to review the new total.'),{statusCode:409,code:'REQUEST_SCOPE_CHANGED'});
-    if(plan.cost===0)return {ok:true,accepted:false,alreadyAvailable:true,title:item.title,message:'There are no new missing episodes to request. Existing files and already-monitored episodes were skipped.'};
+    if(plan.cost===0)return {ok:true,accepted:false,alreadyAvailable:true,title:item.title,message:'Nothing new needs downloading. Existing files and active downloads were skipped.'};
     const policy=quotaPolicyFor(user,runtimeSettings),reservePolicy=options.quotaOverride?{...policy,ownerExempt:true}:policy;
-    const reservation=quotaStore.reserve({operationId,userId:user.id,policy:reservePolicy,cost:plan.cost,identities:plan.identities,activeUsed:admissionPolicy.active,requestId:options.ignoreRequestId||null,metadata:{title:item.title,service:item.serviceId,allSeasons:item.allSeasons===true,seasonNumber:item.seasonNumber??null,tmdbId:item.tmdbId||null,tvdbId:item.tvdbId||null,arrId:item.arrId||null,ownerOverride:Boolean(options.quotaOverride)}});
+    const retiredRequestIds=loadRequests().filter(row=>row.completedAt||['available','failed','error','stale'].includes(String(row.displayStatus||row.status))).map(row=>row.id);
+    const reservation=quotaStore.reserve({retiredRequestIds,operationId,userId:user.id,policy:reservePolicy,cost:plan.cost,identities:plan.identities,activeUsed:admissionPolicy.active,requestId:options.ignoreRequestId||null,metadata:{title:item.title,service:item.serviceId,allSeasons:item.allSeasons===true,seasonNumber:item.seasonNumber??null,tmdbId:item.tmdbId||null,tvdbId:item.tvdbId||null,arrId:item.arrId||null,existing:Boolean(plan.existing),searchRequired:Boolean(plan.existing)||item.kind==='series',ownerOverride:Boolean(options.quotaOverride)}});
     if(!reservation.ok){const quota={cost:plan.cost,blockedWindows:reservation.quote.blockedWindows,usage:reservation.quote.usage},pending=queuePendingRequest(item,user,{reason:'quota_reached',message:`This request needs ${plan.cost} item${plan.cost===1?'':'s'} of allowance before it can start.`,quota});audit(req,'request_held',{title:item.title,userId:user.id,reason:'quota_reached'});return pending;}
-    if(reservation.duplicate)return {ok:true,accepted:true,alreadyRequested:true,title:item.title,requestId:reservation.admission.requestId||null,message:'This media is already covered by an admitted request.'};
+    if(reservation.duplicate){const accepted=reservation.admission.state==='accepted';return {ok:true,accepted,alreadyRequested:accepted,reconciliationRequired:!accepted,title:item.title,requestId:reservation.admission.requestId||null,message:accepted?'This media is already covered by an admitted request.':'An earlier request needs administrator review; no second search was sent.'};}
     if(reservation.idempotent){const accepted=reservation.admission.state==='accepted';return {ok:true,accepted,alreadyRequested:accepted,processing:!accepted&&['reserved','dispatching','uncertain'].includes(reservation.admission.state),reconciliationRequired:!accepted,title:item.title,requestId:reservation.admission.requestId||null,message:accepted?'This request was already accepted.':'The earlier request attempt is awaiting reconciliation; no second request was sent.'};}
     quotaStore.transition(reservation.admission.id,'dispatching');
     plan.admissionId=reservation.admission.id;
     try {const result=await createRequest(item,user,options.ignoreRequestId,plan);quotaStore.transition(reservation.admission.id,'accepted',{arrId:result.arrId||null,requestId:result.requestId||options.ignoreRequestId||null});audit(req,auditAction,{title:item.title,service:item.serviceId,userId:user.id,quotaCost:plan.cost,quotaAdmissionId:reservation.admission.id,ownerOverride:Boolean(options.quotaOverride)});return {...result,quotaCost:plan.cost};}
-    catch(error){quotaStore.transition(reservation.admission.id,error.quotaRelease?'released':'uncertain',{errorCode:error.code||'ARR_REQUEST_FAILED'});throw error;}
+    catch(error){
+      const requestId=reservation.admission.requestId||crypto.randomUUID();
+      quotaStore.transition(reservation.admission.id,error.quotaRelease?'released':'uncertain',{errorCode:error.code||'ARR_REQUEST_FAILED',...(!error.quotaRelease?{requestId}:{})});
+      if(!error.quotaRelease&&!loadRequests().some(row=>row.id===requestId))saveRequest({id:requestId,title:item.title,tmdbId:item.tmdbId||null,tvdbId:item.tvdbId||null,service:services[item.serviceId].label,arrId:plan.existing?.id||null,requestedBy:user.id,requestedByName:user.displayName||user.username,requestedSeason:item.seasonNumber??null,episodeIds:plan.episodeIds||[],status:'failed',reconciliationRequired:true,failureReason:'search_unconfirmed'});
+      throw error;
+    }
   });
 }
 function publicAllowanceRequest(item,owner=false) { if(!item)return null;return {id:item.id,...(owner?{userId:item.userId,delivery:item.delivery||{owner:'not_required',user:'not_required'}}:{}),requestedItems:item.requestedItems,approvedItems:item.approvedItems||0,state:item.state,reason:item.reason,windows:item.windows||[],requestId:item.requestId||null,revision:item.revision,createdAt:item.createdAt,decidedAt:item.decidedAt||null,expiresAt:item.expiresAt||null}; }
@@ -1727,7 +1821,7 @@ async function createRequest(item,requester=null,ignoreRequestId=null,quotaPlan=
 
   if (s.type==='series' && (requestedSeason!==null || item.allSeasons===true)) {
     const plan=quotaPlan||await episodeQuotaPlan(item),existing=plan.existing||await findExistingSeries(item);
-    if(plan.cost===0&&existing){const requestId=crypto.randomUUID();saveRequest({id:requestId,title:item.title,service:s.label,createdAt:new Date().toISOString(),status:'accepted',arrId:existing.id,requestedSeason,seasonNumber:requestedSeason,requestedBy:requester?.id||null,requestedByName:requester?.displayName||requester?.username||null,episodeIds:[]});return {ok:true,accepted:true,alreadyMonitored:true,title:item.title,service:s.label,arrId:existing.id,requestId,seasonNumber:requestedSeason,message:`Season ${requestedSeason} is already monitored or available.`};}
+    if(plan.cost===0&&existing){const requestId=crypto.randomUUID();saveRequest({id:requestId,tmdbId:item.tmdbId||null,tvdbId:item.tvdbId||null,title:item.title,service:s.label,createdAt:new Date().toISOString(),status:'accepted',arrId:existing.id,requestedSeason,seasonNumber:requestedSeason,requestedBy:requester?.id||null,requestedByName:requester?.displayName||requester?.username||null,episodeIds:[]});return {ok:true,accepted:true,alreadyMonitored:true,title:item.title,service:s.label,arrId:existing.id,requestId,seasonNumber:requestedSeason,message:`Season ${requestedSeason} is already monitored or available.`};}
     let episodeIds=plan.episodeIds||[];
     if (existing) {
       arrId=existing.id;
@@ -1750,15 +1844,31 @@ async function createRequest(item,requester=null,ignoreRequestId=null,quotaPlan=
     if(monitor.status<200||monitor.status>=300)throw new Error(`Sonarr could not monitor the selected missing episodes: ${arrError(monitor.data)}`);
     const command=await api(s,'/api/v3/command','POST',{name:'EpisodeSearch',episodeIds});
     if(command.status<200||command.status>=300)throw new Error(`Sonarr is monitoring the selected episodes, but could not start their search: ${arrError(command.data)}`);
-    const requestId=crypto.randomUUID();saveRequest({id:requestId,title:item.title,service:s.label,createdAt:new Date().toISOString(),status:'accepted',arrId,allSeasons:item.allSeasons===true,requestedSeason,seasonNumber:requestedSeason,requestedBy:requester?.id||null,requestedByName:requester?.displayName||requester?.username||null,episodeIds});
+    if(plan.admissionId)quotaStore.transition(plan.admissionId,'dispatching',{searchCommandId:command.data?.id||null});
+    const requestId=crypto.randomUUID();saveRequest({id:requestId,tmdbId:item.tmdbId||null,tvdbId:item.tvdbId||null,title:item.title,service:s.label,createdAt:new Date().toISOString(),status:'accepted',arrId,allSeasons:item.allSeasons===true,requestedSeason,seasonNumber:requestedSeason,requestedBy:requester?.id||null,requestedByName:requester?.displayName||requester?.username||null,episodeIds});
     return {ok:true,accepted:true,title:item.title,service:s.label,arrId,requestId,seasonNumber:requestedSeason,episodeIds,seasonSearchStarted:true,message:`${episodeIds.length} missing episode${episodeIds.length===1?' is':'s are'} monitored and queued for search.`};
   }
 
   if(s.type==='series')throw Object.assign(new Error('Choose a season or All seasons before requesting this show.'),{quotaRelease:true,code:'QUOTA_SCOPE_UNKNOWN'});
+  if(quotaPlan?.existing){
+    const current=await api(s,`/api/v3/movie/${quotaPlan.existing.id}`);
+    if(current.status<200||current.status>=300||Number(current.data?.tmdbId)!==Number(item.tmdbId))throw Object.assign(new Error('The existing movie changed; refresh before requesting.'),{quotaRelease:true,code:'REQUEST_SCOPE_CHANGED'});
+    if(current.data.hasFile)throw Object.assign(new Error('The movie is now available; no new download was started.'),{quotaRelease:true,code:'REQUEST_SCOPE_CHANGED'});
+    const monitored=await api(s,`/api/v3/movie/${current.data.id}`,'PUT',{...current.data,monitored:true});
+    if(monitored.status<200||monitored.status>=300)throw new Error('Radarr could not update the existing movie.');
+    const readback=await api(s,`/api/v3/movie/${current.data.id}`);
+    if(readback.status<200||readback.status>=300||readback.data?.monitored!==true||Number(readback.data?.tmdbId)!==Number(item.tmdbId))throw new Error('Radarr movie monitoring could not be verified.');
+    const command=await api(s,'/api/v3/command','POST',{name:'MoviesSearch',movieIds:[current.data.id]});
+    if(command.status<200||command.status>=300)throw new Error('The movie is monitored, but its search could not be confirmed.');
+    if(quotaPlan.admissionId)quotaStore.transition(quotaPlan.admissionId,'dispatching',{searchCommandId:command.data?.id||null});
+    const requestId=crypto.randomUUID();
+    saveRequest({id:requestId,tmdbId:item.tmdbId||null,tvdbId:item.tvdbId||null,title:item.title,service:s.label,createdAt:new Date().toISOString(),status:'accepted',arrId:current.data.id,requestedBy:requester?.id||null,requestedByName:requester?.displayName||requester?.username||null});
+    return {ok:true,accepted:true,title:item.title,service:s.label,arrId:current.data.id,requestId,message:'The existing movie is monitored and its search was accepted.'};
+  }
   const cfg=await settings(s); if(!cfg.rootFolderPath){const error=new Error(`No root folder configured in ${s.label}`);error.quotaRelease=true;throw error;}
   const body=s.type==='series' ? {title:item.title,tvdbId:item.tvdbId,year:item.year,qualityProfileId:cfg.qualityProfileId,rootFolderPath:cfg.rootFolderPath,monitored:true,seasonFolder:true,addOptions:{searchForMissingEpisodes:runtimeSettings.autoSearch!==false}} : {title:item.title,tmdbId:item.tmdbId,year:item.year,qualityProfileId:cfg.qualityProfileId,rootFolderPath:cfg.rootFolderPath,monitored:true,addOptions:{searchForMovie:runtimeSettings.autoSearch!==false}};
   const r=await api(s, `/api/v3/${s.type}`, 'POST', body); if(r.status<200||r.status>=300) { const detail=arrError(r.data); console.error(`ARR request rejected by ${s.label} (${r.status}): ${detail}`); const error=new Error(`${s.label} rejected the request: ${detail}`);error.quotaRelease=true;throw error; }
-  const requestId=crypto.randomUUID();saveRequest({id:requestId,title:item.title,service:s.label,createdAt:new Date().toISOString(),status:'accepted',arrId:r.data?.id||null,requestedBy:requester?.id||null,requestedByName:requester?.displayName||requester?.username||null}); return {ok:true,accepted:true,title:item.title,service:s.label,arrId:r.data?.id||null,requestId,profile:cfg.qualityProfileName};
+  const requestId=crypto.randomUUID();saveRequest({id:requestId,tmdbId:item.tmdbId||null,tvdbId:item.tvdbId||null,title:item.title,service:s.label,createdAt:new Date().toISOString(),status:'accepted',arrId:r.data?.id||null,requestedBy:requester?.id||null,requestedByName:requester?.displayName||requester?.username||null}); return {ok:true,accepted:true,title:item.title,service:s.label,arrId:r.data?.id||null,requestId,profile:cfg.qualityProfileName};
 }
 async function downloadAction(id, action, expected=null) {
   const snap=await downloadSnapshot(); const item=snap.rows.find(x=>x.id===id); if(!item) throw new Error('Download no longer exists');
@@ -1840,13 +1950,21 @@ async function route(req,res,pathname,query) {
   if(/^\/api\/requests\/[^/]+$/.test(pathname)&&req.method==='DELETE'){const s=requireUser(req,res,true);if(!s)return;const id=pathname.split('/').pop(),records=loadRequests(),target=records.find(x=>x.id===id);if(!target)return json(res,404,{error:'Request not found.'});if(s.role!=='owner'&&target.requestedBy!==s.user.id)return json(res,403,{error:'You can only manage your own requests.'});if(target.status!=='pending_approval')return json(res,409,{error:'Only requests that are still waiting can be cancelled.'});writeRequests(records.filter(x=>x.id!==id));audit(req,'pending_request_cancelled',{requestId:id,title:target.title,userId:s.user.id});return json(res,200,{ok:true});}
   if(pathname==='/api/requests/preview'&&req.method==='POST'){
     const session=requireUser(req,res,true);if(!session)return;
-    const body=await readBody(req),ref=mediaRefs.get(String(body.mediaRef||''));
+    const body=await readBody(req);let mediaRef=String(body.mediaRef||''),ref=mediaRefs.get(mediaRef);
     if(!ref||ref.expires<Date.now())return json(res,400,{error:'That result expired. Refresh the title.'});
+    if(ref.ownerUserId&&ref.ownerUserId!==session.user.id)return json(res,403,{error:'Open a collection preview from your own account.'});
+    if(ref.submitting)return json(res,409,{error:'This collection request is already being processed.'});
+    if(body.scope!==undefined&&body.scope!=='collection')return json(res,400,{error:'Choose movie only or collection.'});
+    if(body.scope==='collection'){
+      if(ref.item.kind!=='movie'||!ref.item.tmdbId)return json(res,400,{error:'Collections are available only for verified movies.'});
+      mediaRef=crypto.randomBytes(18).toString('base64url');ref={ownerUserId:session.user.id,item:{...ref.item,collectionOnly:false,requestCollection:true},expires:Date.now()+5*60*1000};
+      setBounded(mediaRefs,mediaRef,ref,MAP_LIMITS.mediaRefs);
+    }else if(ref.item.collectionOnly)return json(res,409,{error:'This title is available. Choose its collection to request other missing movies.'});
     const plan=await episodeQuotaPlan(ref.item),previewId=crypto.randomBytes(18).toString('base64url');
-    ref.preview={id:previewId,userId:session.user.id,signature:quotaPlanSignature(plan),expires:Date.now()+5*60*1000};
-    return json(res,200,{previewId,cost:plan.cost,allSeasons:ref.item.allSeasons===true,seasonNumber:ref.item.seasonNumber??null});
+    ref.preview={id:previewId,userId:session.user.id,signature:quotaPlanSignature(plan),collectionId:plan.collectionId,expires:Date.now()+5*60*1000};
+    return json(res,200,{mediaRef,previewId,cost:plan.cost,allSeasons:ref.item.allSeasons===true,seasonNumber:ref.item.seasonNumber??null,...(plan.items?{collectionName:plan.collectionName,items:plan.items.map(row=>({tmdbId:row.tmdbId,title:row.title,year:row.year,status:row.status}))}:{})});
   }
-  if(pathname==='/api/requests') { const s=requireUser(req,res,req.method==='POST');if(!s)return;if(req.method==='POST'){const body=await readBody(req),mediaRef=String(body.mediaRef||''),ref=mediaRefs.get(mediaRef);if(!ref||ref.expires<Date.now())return json(res,400,{error:'That search result expired. Search again.'});const operationId=String(body.idempotencyKey||req.headers['x-idempotency-key']||`media-ref:${s.user.id}:${mediaRef}`);if(ref.item.allSeasons===true&&(!ref.preview||ref.preview.id!==body.previewId||ref.preview.userId!==s.user.id||ref.preview.expires<Date.now()))return json(res,409,{error:'Review the All seasons episode total before confirming.'});const result=await submitRequest(req,ref.item,s.user,'request_submitted',{operationId,expectedScope:ref.item.allSeasons===true?ref.preview.signature:null});return json(res,result.pendingApproval?202:201,result);}const requests=await requestHistory(),visible=s.role==='owner'?requests:requests.filter(x=>x.requestedBy===s.user.id),quota=await quotaStatus(s.user,requests),active=visible.filter(x=>!['available','failed','error','stale','pending_approval'].includes(String(x.displayStatus||x.status))).length;return json(res,200,{requests:visible,summary:{total:visible.length,active,ready:visible.filter(x=>x.displayStatus==='available').length,needsAttention:visible.filter(x=>x.displayStatus==='failed').length,limit:quota.policy.active.limit,remaining:quota.usage.active.remaining,storagePaused:Boolean(runtimeSettings.pauseRequestsWhenStorageLow!==false&&diskStatus().low),quota:{policy:quota.policy,usage:quota.usage,pendingAllowanceRequest:publicAllowanceRequest(quota.pendingAllowanceRequest)}}}); }
+  if(pathname==='/api/requests') { const s=requireUser(req,res,req.method==='POST');if(!s)return;if(req.method==='POST'){const body=await readBody(req),mediaRef=String(body.mediaRef||''),ref=mediaRefs.get(mediaRef);if(!ref||ref.expires<Date.now())return json(res,400,{error:'That search result expired. Search again.'});const operationId=String(body.idempotencyKey||req.headers['x-idempotency-key']||`media-ref:${s.user.id}:${mediaRef}`);if(ref.item.collectionOnly)return json(res,409,{error:'Choose a collection preview for this available movie.'});if((ref.item.allSeasons===true||ref.item.requestCollection===true)&&(!ref.preview||ref.preview.id!==body.previewId||ref.preview.userId!==s.user.id||ref.preview.expires<Date.now()))return json(res,409,{error:'Review the request scope and total before confirming.'});if(ref.item.requestCollection===true){const result=await submitCollectionRequest(req,ref,s.user,operationId);return json(res,result.pendingApproval?202:201,result);}const result=await submitRequest(req,ref.item,s.user,'request_submitted',{operationId,expectedScope:ref.item.allSeasons===true?ref.preview.signature:null});return json(res,result.pendingApproval?202:201,result);}const requests=await requestHistory(),visible=s.role==='owner'?requests:requests.filter(x=>x.requestedBy===s.user.id),quota=await quotaStatus(s.user,requests),active=visible.filter(x=>!['available','failed','error','stale','pending_approval'].includes(String(x.displayStatus||x.status))).length;return json(res,200,{requests:visible,summary:{total:visible.length,active,ready:visible.filter(x=>x.displayStatus==='available').length,needsAttention:visible.filter(x=>x.displayStatus==='failed').length,limit:quota.policy.active.limit,remaining:quota.usage.active.remaining,storagePaused:Boolean(runtimeSettings.pauseRequestsWhenStorageLow!==false&&diskStatus().low),quota:{policy:quota.policy,usage:quota.usage,pendingAllowanceRequest:publicAllowanceRequest(quota.pendingAllowanceRequest)}}}); }
   if(pathname==='/api/notifications'&&req.method==='GET'){const s=requireUser(req,res);if(!s)return;const items=notificationInbox(s.user.id,query.limit);return json(res,200,{supported:true,notifications:items,unread:items.filter(x=>!x.read).length});}
   if(pathname==='/api/notifications/read'&&req.method==='POST'){const s=requireUser(req,res,true);if(!s)return;const body=await readBody(req),ids=new Set(Array.isArray(body.ids)?body.ids.map(String):[]),all=body.all===true,state=loadNotificationState();for(const item of state.notifications||[])if(item.userId===s.user.id&&(all||ids.has(String(item.id))))item.read=true;saveNotificationState(state);return json(res,200,{ok:true,unread:notificationInbox(s.user.id).filter(x=>!x.read).length});}
   if(pathname.startsWith('/api/'))return json(res,405,{error:'Method not allowed'});

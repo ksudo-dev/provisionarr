@@ -10,6 +10,20 @@ const movie = (id, extra = {}) => ({id, title: `Example movie ${id}`, release_da
 const series = (id, extra = {}) => ({...movie(id), name: `Example series ${id}`, first_air_date: '2026-11-01', ...extra});
 const ok = body => ({status: 200, body, headers: {}});
 
+test('collection adapter uses the existing protected transport and caches only constrained metadata paths', async t => {
+  const {client, calls} = fixture(t, url => ok(url.pathname === '/3/movie/1' ? {id: 1, belongs_to_collection: {id: 100}} : {id: 100, name: 'Fixture collection', parts: [{id: 1, title: 'First'}]}));
+  assert.equal((await client.collectionData('/3/movie/1')).belongs_to_collection.id, 100);
+  const collection = await client.collectionData('/3/collection/100');
+  collection.parts.pop();
+  assert.equal((await client.collectionData('/3/collection/100')).parts.length, 1);
+  assert.equal(calls.length, 2);
+  for (const invalid of ['/3/movie/1/credits', '/3/collection/0', '/3/collection/1?api_key=hidden', 'https://example.com/3/movie/1', '/3/movie/../1']) await assert.rejects(client.collectionData(invalid));
+  assert.equal(calls.length, 2);
+  await client.collectionData('/3/collection/100', {refresh: true});
+  await client.collectionData('/3/movie/1', {refresh: true});
+  assert.equal(calls.length, 4);
+});
+
 test('single-category pages preserve source continuation when filters remove every candidate',async t=>{
   const {client,calls}=fixture(t,url=>ok({results:[movie(Number(url.searchParams.get('page')),{genre_ids:[35]})],total_pages:3}));
   const first=await client.category({type:'movie',category:'trending',genre:18,page:1});assert.equal(first.items.length,0);assert.equal(first.hasMore,true);assert.equal(first.nextPage,2);assert.equal(calls.length,1);
