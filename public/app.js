@@ -697,10 +697,12 @@ function profileImage(file) {
   return new Promise((resolve,reject) => {
     if(!file?.type?.match(/^image\/(png|jpeg|webp)$/))return reject(new Error('Choose a JPEG, PNG, or WebP image.'));
     if(file.size>8*1024*1024)return reject(new Error('Choose an image smaller than 8 MB.'));
-    const image=new Image(),objectUrl=URL.createObjectURL(file);
-    image.onload=()=>{try{const size=256,side=Math.min(image.naturalWidth,image.naturalHeight),x=(image.naturalWidth-side)/2,y=(image.naturalHeight-side)/2,canvas=document.createElement('canvas');canvas.width=size;canvas.height=size;canvas.getContext('2d').drawImage(image,x,y,side,side,0,0,size,size);resolve(canvas.toDataURL('image/jpeg',.82));}catch(error){reject(error)}finally{URL.revokeObjectURL(objectUrl)}};
-    image.onerror=()=>{URL.revokeObjectURL(objectUrl);reject(new Error('That image could not be read.'))};
-    image.src=objectUrl;
+    const image=new Image(),reader=new FileReader();
+    image.onload=()=>{try{const size=256,side=Math.min(image.naturalWidth,image.naturalHeight),x=(image.naturalWidth-side)/2,y=(image.naturalHeight-side)/2,canvas=document.createElement('canvas');canvas.width=size;canvas.height=size;canvas.getContext('2d').drawImage(image,x,y,side,side,0,0,size,size);resolve(canvas.toDataURL('image/jpeg',.82));}catch(error){reject(error)}};
+    const unreadable=()=>reject(new Error('That image could not be read.'));
+    image.onerror=reader.onerror=reader.onabort=unreadable;
+    reader.onload=()=>{image.src=reader.result;};
+    reader.readAsDataURL(file);
   });
 }
 
