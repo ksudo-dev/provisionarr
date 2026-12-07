@@ -58,6 +58,14 @@ test('durable movie details normalize metadata without returning raw upstream fi
   await client.details({type:'movie',id:42});assert.equal(calls.length,1);
 });
 
+test('movie details expose only verified sanitized collection membership from the existing detail response',async t=>{
+  const {client,calls}=fixture(t,url=>ok(movie(Number(url.pathname.split('/').at(-1)),{belongs_to_collection:url.pathname.endsWith('/1')?{id:900,name:'  Fixture collection  ',private:'do-not-return'}:url.pathname.endsWith('/2')?null:{id:-1,name:'Invalid'}})));
+  assert.deepEqual((await client.details({type:'movie',id:1})).collection,{id:900,name:'Fixture collection'});
+  assert.equal((await client.details({type:'movie',id:2})).collection,null);
+  assert.equal((await client.details({type:'movie',id:3})).collection,null);
+  assert.equal(calls.length,3);assert.ok(calls.every(url=>!url.pathname.startsWith('/3/collection/')));
+});
+
 test('TVDB detail links verify the external ID and preserve specials without conflating IDs', async t => {
   const {client,calls}=fixture(t,url=>url.pathname.startsWith('/3/find/')?ok({tv_results:[{id:42}]}):ok(series(42,{external_ids:{tvdb_id:202,imdb_id:'tt1234'},episode_run_time:[46],seasons:[{season_number:0,name:'Specials',episode_count:2},{season_number:1,name:'Season 1',episode_count:8}]})));
   const item=await client.details({type:'series',source:'tvdb',id:202});assert.equal(item.tmdbId,42);assert.equal(item.tvdbId,202);assert.equal(item.seasons[0].seasonNumber,0);assert.equal(item.runtimeMinutes,46);assert.equal(item.requestable,true);assert.equal(calls[0].searchParams.get('external_source'),'tvdb_id');

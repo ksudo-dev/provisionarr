@@ -311,10 +311,10 @@ async function checkNotifications(now=Date.now()) {
 function collectUpstream(r,label) { return new Promise((resolve,reject)=>{let data='',bytes=0,done=false;const fail=error=>{if(done)return;done=true;reject(error)};r.setEncoding('utf8');r.on('data',chunk=>{if(done)return;bytes+=Buffer.byteLength(chunk);if(bytes>MAX_UPSTREAM_BYTES){const error=new Error(`${label} response exceeded the configured limit.`);r.destroy(error);return fail(error);}data+=chunk;});r.on('end',()=>{if(done)return;done=true;resolve(data)});r.on('error',fail);}); }
 function collectUpstreamBuffer(r,label,maxBytes=5*1024*1024) { return new Promise((resolve,reject)=>{const chunks=[];let bytes=0,done=false;const fail=error=>{if(done)return;done=true;reject(error)};r.on('data',chunk=>{if(done)return;bytes+=chunk.length;if(bytes>maxBytes){const error=new Error(`${label} response exceeded the configured limit.`);r.destroy(error);return fail(error);}chunks.push(chunk);});r.on('end',()=>{if(done)return;done=true;resolve(Buffer.concat(chunks))});r.on('error',fail);}); }
 function upstreamTransport(target,label) { if(target.protocol==='https:')return https;if(target.protocol==='http:'&&(ALLOW_INSECURE_UPSTREAMS||isTrustedPrivateHost(target.hostname)))return http;if(target.protocol==='http:')throw new Error(`${label} uses plaintext HTTP on a public address. Use HTTPS for public upstreams.`);throw new Error(`${label} URL must use HTTP or HTTPS.`); }
-function api(service, endpoint, method='GET', body, timeoutMs=7000) {
+function api(service, endpoint, method='GET', body, timeoutMs=7000, signal) {
   return new Promise((resolve, reject) => {
     const target = orchestrationTarget(service.url, endpoint);
-    const req = upstreamTransport(target,service.label).request(target, {method, timeout: timeoutMs, headers: {'X-Api-Key': service.key, 'content-type': 'application/json'}}, r => {
+    const req = upstreamTransport(target,service.label).request(target, {method, timeout: timeoutMs, signal, headers: {'X-Api-Key': service.key, 'content-type': 'application/json'}}, r => {
       collectUpstream(r,service.label).then(data=>{let parsed={};try{parsed=data?JSON.parse(data):{}}catch{}resolve({status:r.statusCode||0,data:parsed});},reject);
     });
     req.on('timeout', () => req.destroy(new Error('Timed out'))); req.on('error', reject); if (body) req.write(JSON.stringify(body)); req.end();
@@ -1157,7 +1157,7 @@ function arrDiscoveryImage(raw,coverType) {
 function pumpArrDiscoveryMetadata() {
   while(arrDiscoveryMetadataActive<2&&arrDiscoveryMetadataQueue.length){const job=arrDiscoveryMetadataQueue.shift();arrDiscoveryMetadataActive++;Promise.resolve().then(job.run).then(job.resolve,job.reject).finally(()=>{arrDiscoveryMetadataActive--;pumpArrDiscoveryMetadata();});}
 }
-async function arrDiscoveryMetadata(candidate,type) {
+async function arrDiscoveryMetadata(candidate,type,deadline) {
   const service=type==='movie'?services.radarr:services.sonarr,id=type==='movie'?candidate.tmdbId:candidate.tvdbId;
   if(!/^[1-9]\d*$/.test(String(id||'')))return null;
   const key=`${type}:${candidate.tmdbId}:${id}`,cached=arrDiscoveryMetadataCache.get(key);
@@ -1165,10 +1165,11 @@ async function arrDiscoveryMetadata(candidate,type) {
   if(arrDiscoveryMetadataPending.has(key))return arrDiscoveryMetadataPending.get(key);
   if(arrDiscoveryMetadataQueue.length>=64)return null;
   const task=new Promise((resolve,reject)=>{arrDiscoveryMetadataQueue.push({resolve,reject,run:async()=>{
-    if((arrDiscoveryBackoff.get(type)||0)>Date.now())return null;
+    const remaining=deadline-Date.now();
+    if(remaining<=0||(arrDiscoveryBackoff.get(type)||0)>Date.now())return null;
     let value=null,ttl=60000;
     try{
-      const response=await api(service,`${service.search}?term=${type==='movie'?'tmdb':'tvdb'}:${encodeURIComponent(id)}`,'GET',undefined,3000);
+      const response=await api(service,`${service.search}?term=${type==='movie'?'tmdb':'tvdb'}:${encodeURIComponent(id)}`,'GET',undefined,remaining,AbortSignal.timeout(remaining));
       if(response.status<200||response.status>=300||!Array.isArray(response.data))throw new Error();
       const matches=response.data.filter(raw=>String(type==='movie'?raw.tmdbId:raw.tvdbId)===String(id)&&(!raw.tmdbId||String(raw.tmdbId)===String(candidate.tmdbId)));
       if(matches.length===1){
@@ -1186,8 +1187,10 @@ async function arrDiscoveryMetadata(candidate,type) {
   try{return await task;}finally{arrDiscoveryMetadataPending.delete(key);}
 }
 async function hydrateTraktCandidates(candidates,settings) {
-  const selected=candidates.slice(0,30),metadata=await Promise.all(selected.map(candidate=>arrDiscoveryMetadata(candidate,settings.type)));
-  const hydrated=await tmdbDiscovery.hydrate(selected.map(item=>item.tmdbId),settings),byId=new Map(metadata.filter(Boolean).map(item=>[item.tmdbId,item]));
+  const selected=candidates.slice(0,30),deadline=Date.now()+2000;
+  const preferred=Promise.all(selected.map(candidate=>arrDiscoveryMetadata(candidate,settings.type,deadline)));
+  const [metadata,hydrated]=await Promise.all([preferred,tmdbDiscovery.hydrate(selected.map(item=>item.tmdbId),settings)]);
+  const byId=new Map(metadata.filter(Boolean).map(item=>[item.tmdbId,item]));
   return {...hydrated,items:hydrated.items.map(item=>{
     const preferred=byId.get(Number(item.tmdbId));if(!preferred||item.kind==='series'&&Number(item.tvdbId)!==preferred.tvdbId)return item;
     const merged={...item,metadataSource:preferred.source};
@@ -1297,8 +1300,8 @@ async function collectTmdbDiscover(user,settings,refresh=false) {
   const isOwned=createOwnedMatcher([...shared.items,...upstreamOwned]);
   const result={source:'tmdb',type:settings.type,region:settings.region,provider:settings.provider,genre:settings.genre,libraryChecked:shared.connected,personalized:Boolean(user?.preferences?.embyUserId),movies:unavailableDiscoveryCatalog('Select Movies to browse.'),tv:unavailableDiscoveryCatalog('Select TV shows to browse.')};
   const personal=await embyInspiredRecommendations(limit,String(user?.preferences?.embyUserId||'')).catch(()=>({items:[]}));
-  for(const type of types){
-    if(!inventoryAvailable(upstream[types.indexOf(type)])){result[type==='movie'?'movies':'tv']={...unavailableDiscoveryCatalog('Discover is unavailable while your ARR library cannot be checked. Try again when the connected service is available.'),source:'tmdb'};continue;}
+  await Promise.all(types.map(async type=>{
+    if(!inventoryAvailable(upstream[types.indexOf(type)])){result[type==='movie'?'movies':'tv']={...unavailableDiscoveryCatalog('Discover is unavailable while your ARR library cannot be checked. Try again when the connected service is available.'),source:'tmdb'};return;}
     let catalog;
     try {catalog=await tmdbDiscovery.catalog({...settings,type,limit:60,resolveExternalIds:false,refresh});}
     catch {catalog={...unavailableDiscoveryCatalog('The discovery catalog is temporarily unavailable. Try again shortly.'),source:'tmdb'};}
@@ -1334,7 +1337,7 @@ async function collectTmdbDiscover(user,settings,refresh=false) {
     const hasTrakt=Boolean(rails.traktTrending.length||rails.traktWatched.length),partial=Object.keys(errors).length>0;
     const fetchedTimes=[catalog.fetchedAt,...(hasTrakt?traktTimes:[])].filter(value=>value&&Number.isFinite(Date.parse(value)));
     result[type==='movie'?'movies':'tv']={...catalog,rails,errors,sources:hasTrakt?['tmdb','trakt']:['tmdb'],attribution:{...(catalog.attribution||{}),...(hasTrakt?{trakt:'Provisionarr uses Trakt but is not endorsed or certified by Trakt.',traktUrl:'https://trakt.tv'}:{})},fetchedAt:fetchedTimes.length?new Date(Math.min(...fetchedTimes.map(Date.parse))).toISOString():null,status:count?(partial?'partial':'ready'):catalog.status==='unavailable'?'unavailable':partial?'partial':'empty',message:count?'':catalog.message||'No unseen titles match these filters. Try another provider or genre.'};
-  }
+  }));
   return result;
 }
 async function discoveryOptions(query={}) {
@@ -1498,7 +1501,7 @@ async function titleDetails(type,source,id,user) {
   if(!['movie','series'].includes(type)||!['tmdb','tvdb','emby','arr'].includes(source)||source==='tvdb'&&type!=='series'||!(source==='emby'?/^[a-z0-9_-]{1,128}$/i.test(id):/^[1-9]\d*$/.test(id)))throw titleError('Choose a valid title link.',400);
   const service=services[type==='movie'?'radarr':'sonarr'],errors=[],storage=[],owner=user.role==='owner';
   const report=(source,message)=>{if(!errors.some(error=>error.source===source&&error.message===message))errors.push({source,message});};
-  let item={kind:type,serviceId:service.id,service:service.label,[`${source}Id`]:id},embyRaw=null,arrRaw=null,libraryChecked=!EMBY_URL&&!EMBY_API_KEY,arrChecked=false;
+  let item={kind:type,serviceId:service.id,service:service.label,[`${source}Id`]:id},embyRaw=null,arrRaw=null,arrCollection=null,libraryChecked=!EMBY_URL&&!EMBY_API_KEY,arrChecked=false;
   if(source==='emby'){embyRaw=await embyTitleItem(id,type);item=embyTitleMetadata(embyRaw);libraryChecked=true;}
   if(source==='tmdb'||source==='tvdb'){
     if(tmdbDiscovery.configured())try{item={...item,...await tmdbDiscovery.details({type,id,source})};}catch{report('tmdb','Catalog metadata is temporarily unavailable.');}
@@ -1506,8 +1509,10 @@ async function titleDetails(type,source,id,user) {
   try{
     const result=await api(service,service.library);if(result.status<200||result.status>=300||!Array.isArray(result.data))throw new Error();
     arrChecked=true;
-    arrRaw=result.data.find(raw=>source==='arr'?String(raw.id)===id:sameTitleIdentity(item,mapMedia(raw,service)))||null;
+    const matches=result.data.filter(raw=>source==='arr'?String(raw.id)===id:sameTitleIdentity(item,mapMedia(raw,service)));
+    arrRaw=matches[0]||null;
     if(arrRaw){const result=await api(service,`/api/v3/${type}/${encodeURIComponent(arrRaw.id)}`);if(result.status>=200&&result.status<300&&String(result.data?.id)===String(arrRaw.id))arrRaw=result.data;item={...mergeTitleMetadata(mapMedia(arrRaw,service),item),arrId:arrRaw.id};}
+    if(matches.length===1)arrCollection=arrRaw?.collection;
   }catch{report(service.id,`${service.label} catalog details are temporarily unavailable.`);}
   if(!embyRaw&&EMBY_URL&&EMBY_API_KEY){
     try{const library=await embyLibrary();libraryChecked=library.connected;const match=library.items.find(row=>sameTitleIdentity(item,row));if(match)embyRaw=await embyTitleItem(String(match.embyId),type);}catch{libraryChecked=false;report('emby','Emby availability could not be checked.');}
@@ -1520,8 +1525,8 @@ async function titleDetails(type,source,id,user) {
     else try{
       const result=await api(service,`${service.search}?term=${type==='movie'?'tmdb':'tvdb'}:${encodeURIComponent(lookupId)}`);
       if(result.status<200||result.status>=300||!Array.isArray(result.data))throw new Error();
-      const raw=result.data.find(raw=>String(type==='movie'?raw.tmdbId:raw.tvdbId)===String(lookupId));
-      if(raw){requestItem={...mapMedia(raw,service),...item,arrId:null,seasons:raw.seasons||item.seasons||[]};if(!item.title)item={...requestItem};}
+      const matches=result.data.filter(raw=>String(type==='movie'?raw.tmdbId:raw.tvdbId)===String(lookupId)),raw=matches[0];
+      if(raw){if(matches.length===1)arrCollection=raw.collection;requestItem={...mapMedia(raw,service),...item,arrId:null,seasons:raw.seasons||item.seasons||[]};if(!item.title)item={...requestItem};}
     }catch{report(service.id,'Request eligibility could not be verified.');}
   }
   if(!item.title)throw titleError(errors.length?'Title details are temporarily unavailable.':'That title was not found.',errors.length?502:404);
@@ -1556,9 +1561,11 @@ async function titleDetails(type,source,id,user) {
   const card=mediaCard({...requestItem,...item,requestable,requestUnavailableReason:!libraryChecked?'Emby availability could not be checked.':embyRaw?'This title is already in the library.':arrRaw?'This title is already monitored.':'Request eligibility could not be verified.'});
   const allSeasons=type==='series'?mediaCard({...requestItem,...item,allSeasons:true,seasonNumber:null,seasonTitle:'All seasons',requestable:Boolean(requestItem)&&libraryChecked&&seasons.some(entry=>entry.seasonNumber>0&&entry.availability.status!=='available'),requestUnavailableReason:'No requestable seasons are currently available.'}):null;
   const requests=loadRequests().filter(request=>request.requestedBy===user.id&&request.service===service.label&&(arrRaw&&String(request.arrId)===String(arrRaw.id)||request.requestItem&&sameTitleIdentity({...request.requestItem,kind:type},item))).map(request=>({id:request.id,status:request.displayStatus||request.status,seasonNumber:request.requestedSeason??null,requestedSeason:request.requestedSeason??null,createdAt:request.createdAt}));
+  const collectionEvidence=Object.hasOwn(item,'collection')?item.collection:arrCollection?{id:arrCollection.tmdbId,name:arrCollection.title||arrCollection.name}:null;
+  const collection=type==='movie'&&/^[1-9]\d*$/.test(String(collectionEvidence?.id||''))&&Number.isSafeInteger(Number(collectionEvidence.id))?{id:Number(collectionEvidence.id),name:String(collectionEvidence.name||'').trim().slice(0,240)}:null;
   let collectionRef=null;
-  if(type==='movie'&&item.tmdbId&&libraryChecked&&arrChecked){collectionRef=crypto.randomBytes(18).toString('base64url');setBounded(mediaRefs,collectionRef,{item:{...requestItem,...item,collectionOnly:true},expires:Date.now()+15*60*1000},MAP_LIMITS.mediaRefs);}
-  const result={status:errors.length?'partial':'ready',sources:[...(embyRaw?['emby']:[]),...(item.attribution?['tmdb']:[]),...(arrRaw?[service.id]:[])],item:{...card,tmdbId:item.tmdbId||null,collectionRef,runtimeMinutes:item.runtimeMinutes||arrRaw?.runtime||null,genreNames:item.genreNames||arrRaw?.genres||[],tagline:item.tagline||'',cast:item.cast||[],contentRating:item.contentRating||arrRaw?.certification||null,studioNames:item.studioNames||[]},availability,seasons,allSeasons,requests,errors};
+  if(collection&&item.tmdbId&&libraryChecked&&arrChecked){collectionRef=crypto.randomBytes(18).toString('base64url');setBounded(mediaRefs,collectionRef,{item:{...requestItem,...item,collectionOnly:true},expires:Date.now()+15*60*1000},MAP_LIMITS.mediaRefs);}
+  const result={status:errors.length?'partial':'ready',sources:[...(embyRaw?['emby']:[]),...(item.attribution?['tmdb']:[]),...(arrRaw?[service.id]:[])],item:{...card,tmdbId:item.tmdbId||null,collection,collectionRef,runtimeMinutes:item.runtimeMinutes||arrRaw?.runtime||null,genreNames:item.genreNames||arrRaw?.genres||[],tagline:item.tagline||'',cast:item.cast||[],contentRating:item.contentRating||arrRaw?.certification||null,studioNames:item.studioNames||[]},availability,seasons,allSeasons,requests,errors};
   if(item.attribution)result.attribution=item.attribution;
   if(owner)result.storage=storage.filter((row,index,rows)=>rows.findIndex(other=>other.path===row.path)===index);
   return result;

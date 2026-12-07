@@ -7,7 +7,7 @@ const vm = require('node:vm');
 function frontend(respond = () => ({})) {
   const elements = new Map();
   const element = selector => {
-    if (!elements.has(selector)) elements.set(selector,{innerHTML:'',textContent:'',setAttribute(){},focus(){},showModal(){},close(){},classList:{toggle(){},add(){},remove(){}},value:'',dataset:{}});
+    if (!elements.has(selector)) elements.set(selector,{innerHTML:'',textContent:'',attributes:{},getAttribute(name){return this.attributes[name]??null;},setAttribute(name,value){this.attributes[name]=value;},focus(){},showModal(){},close(){},classList:{toggle(){},add(){},remove(){}},value:'',dataset:{}});
     return elements.get(selector);
   };
   const requests = [], calls = [];
@@ -21,6 +21,14 @@ function frontend(respond = () => ({})) {
   return {context,element,requests,calls,run:code=>vm.runInContext(code,context)};
 }
 const item = {title:'Fixture title',mediaType:'movie',detailPath:'#/title/movie/tmdb/42',overview:'Fixture synopsis',year:2026,genres:['Drama'],mediaRef:'fixture-ref',requestable:true};
+
+test('A requestable standalone movie does not offer a collection request',()=>{
+  const app = frontend();
+  app.context.data = {item:{...item,tmdbId:42,collection:null,collectionRef:null}};
+  const markup = app.run("titlePageContent(data,'movie','#/home')");
+  assert.match(markup,/id="request-now"/);
+  assert.doesNotMatch(markup,/id="request-collection"/);
+});
 
 test('Movie and collection actions remain distinct when the selected movie is already available',()=>{
   const app = frontend();

@@ -8,7 +8,7 @@ function frontend(status = 401, hash = '#/requests') {
   const elements = new Map(), navigations = [], requests=[];
   let reloads = 0, sends = 0;
   const element = selector => {
-    if (!elements.has(selector)) elements.set(selector, {textContent:'',innerHTML:'',classList:{toggle(){},add(){},remove(){}},setAttribute(){},addEventListener(){}});
+    if (!elements.has(selector)) elements.set(selector, {textContent:'',innerHTML:'',classList:{toggle(){},add(){},remove(){}},attributes:{},getAttribute(name){return this.attributes[name]??null;},setAttribute(name,value){this.attributes[name]=value;},addEventListener(){},dataset:{}});
     return elements.get(selector);
   };
   const location = {hash,reload(){reloads++;}};

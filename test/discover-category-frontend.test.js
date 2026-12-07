@@ -7,7 +7,7 @@ const vm = require('node:vm');
 function frontend(respond = () => ({})) {
   const elements = new Map(),collections = new Map(),requests = [],observers = [];
   const element = selector => {
-    if (!elements.has(selector)) elements.set(selector,{innerHTML:'',textContent:'',setAttribute(){},focus(){},classList:{toggle(){},add(){},remove(){}},dataset:{}});
+    if (!elements.has(selector)) elements.set(selector,{innerHTML:'',textContent:'',attributes:{},getAttribute(name){return this.attributes[name]??null;},setAttribute(name,value){this.attributes[name]=value;},focus(){},classList:{toggle(){},add(){},remove(){}},dataset:{}});
     return elements.get(selector);
   };
   const context = vm.createContext({URLSearchParams,Date,Set,Map,JSON,Number,String,Boolean,Array,Object,Math,console,clearTimeout,setTimeout:()=>0,

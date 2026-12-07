@@ -123,3 +123,32 @@ test('verified new title issues fresh request references on every direct load',a
   const f=await fixture(t,{tmdb:{kind:'movie',serviceId:'radarr',tmdbId:505,title:'New movie'},lookup:[{tmdbId:505,title:'New movie',year:2025}]});
   const a=await (await f.get('/api/titles/movie/tmdb/505')).json(),b=await (await f.get('/api/titles/movie/tmdb/505')).json();assert.equal(a.item.requestable,true);assert.ok(a.item.mediaRef);assert.notEqual(a.item.mediaRef,b.item.mediaRef);assert.equal(a.item.detailPath,'#/title/movie/tmdb/505');
 });
+
+test('collection choices require verified membership without fetching another collection endpoint',async t=>{
+  const f=await fixture(t,{owned:[],arrMovies:[
+    {id:1,tmdbId:501,title:'Standalone',collection:null},
+    {id:2,tmdbId:502,title:'Unknown membership'},
+    {id:3,tmdbId:503,title:'Invalid membership',collection:{tmdbId:0}},
+    {id:4,tmdbId:504,title:'Collection member',collection:{tmdbId:900,title:'Fixture collection',private:'SECRET'}}
+  ]});
+  for(const id of [1,2,3]){const result=await(await f.get(`/api/titles/movie/arr/${id}`)).json();assert.equal(result.item.collectionRef,null);assert.equal(result.item.collection,null);assert.ok(result.item.mediaRef,'movie-only requests remain available');}
+  const result=await(await f.get('/api/titles/movie/arr/4')).json();assert.ok(result.item.collectionRef);assert.deepEqual(result.item.collection,{id:900,name:'Fixture collection'});
+  assert.equal(f.calls.some(call=>call.url.startsWith('/api/v3/collection')),false);assert.deepEqual(f.tmdbCalls(),[]);assert.doesNotMatch(JSON.stringify(result),/SECRET/);
+});
+
+test('TMDB membership survives Emby metadata and an explicit no-collection result hides stale ARR membership',async t=>{
+  const metadata={kind:'movie',serviceId:'radarr',tmdbId:101,title:'Catalog title',attribution:{tmdb:'TMDB'},collection:{id:900,name:'Catalog collection'}};
+  const f=await fixture(t,{tmdb:metadata});
+  const result=await(await f.get('/api/titles/movie/tmdb/101')).json();assert.equal(result.item.mediaRef,null);assert.ok(result.item.collectionRef);assert.deepEqual(result.item.collection,metadata.collection);assert.equal(f.tmdbCalls().length,1);
+  const absent=await fixture(t,{tmdb:{...metadata,collection:null},arrMovies:[{id:1,tmdbId:101,title:'Stale collection member',collection:{tmdbId:901,title:'Stale'}}]});
+  const hidden=await(await absent.get('/api/titles/movie/tmdb/101')).json();assert.equal(hidden.item.collectionRef,null);assert.equal(hidden.item.collection,null);
+});
+
+test('collection metadata does not borrow from ambiguous exact lookup results',async t=>{
+  const metadata={kind:'movie',serviceId:'radarr',tmdbId:505,title:'New movie'},raw={tmdbId:505,title:'New movie',collection:{tmdbId:900,title:'Fixture collection'}};
+  const known=await fixture(t,{owned:[],tmdb:metadata,lookup:[raw]});
+  const available=await(await known.get('/api/titles/movie/tmdb/505')).json();assert.ok(available.item.collectionRef);assert.deepEqual(available.item.collection,{id:900,name:'Fixture collection'});
+  const ambiguous=await fixture(t,{owned:[],tmdb:metadata,lookup:[raw,{...raw,collection:{tmdbId:901,title:'Conflicting collection'}}]});
+  const hidden=await(await ambiguous.get('/api/titles/movie/tmdb/505')).json();assert.equal(hidden.item.collectionRef,null);assert.equal(hidden.item.collection,null);
+  assert.ok([...known.calls,...ambiguous.calls].every(call=>!call.url.startsWith('/api/v3/collection')));
+});
