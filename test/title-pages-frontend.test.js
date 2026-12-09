@@ -34,8 +34,8 @@ test('Movie and collection actions remain distinct when the selected movie is al
   const app = frontend();
   app.context.data = {item:{...item,tmdbId:42,collectionRef:'collection-source'}};
   let markup = app.run("titlePageContent(data,'movie','#/home')");
-  assert.match(markup,/id="request-now"[^>]*>This movie only</);
-  assert.match(markup,/id="request-collection"[^>]*>Missing movies in collection</);
+  assert.match(markup,/id="request-now"[^>]*>Request download</);
+  assert.match(markup,/id="request-collection"[^>]*>Request collection</);
   app.context.data.item = {...app.context.data.item,requestable:false,mediaRef:null,requestUnavailableReason:'Already available'};
   markup = app.run("titlePageContent(data,'movie','#/home')");
   assert.doesNotMatch(markup,/id="request-now"/);

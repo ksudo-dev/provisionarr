@@ -118,7 +118,7 @@ function setNavVisibility() {
   if (current === 'account' && new URLSearchParams(location.hash.split('?')[1] || '').get('appearance') === '1') current = 'appearance';
   $$('[data-route]').forEach(link => { const selected=link.dataset.route === current;link.classList.toggle('active',selected);if(selected)link.setAttribute('aria-current','page');else link.removeAttribute?.('aria-current'); });
   const active=$(`[data-route="${current}"]`),menu=$('#mobile-menu');
-  if(menu&&active){const label=active.getAttribute?.('aria-label') || active.textContent.trim();menu.textContent='Menu';menu.dataset.section=label;menu.setAttribute('aria-label',`${menu.getAttribute('aria-expanded')==='true'?'Close':'Open'} navigation menu; current section ${label}`);}
+  if(menu&&active){const label=active.getAttribute?.('aria-label') || active.textContent.trim();menu.textContent=menu.getAttribute('aria-expanded')==='true'?'Close':'Menu';menu.dataset.section=label;menu.setAttribute('aria-label',`${menu.getAttribute('aria-expanded')==='true'?'Close':'Open'} navigation menu; current section ${label}`);}
 }
 
 function poster(item, className = '', options = {}) {
@@ -303,7 +303,7 @@ function titleRequestActions(data, type) {
   const item = data.item || {}, requestCard = type === 'series' ? data.allSeasons : item;
   const canRequest = requestCard?.requestable !== false && Boolean(requestCard?.mediaRef);
   const canCheckCollection = type === 'movie' && /^[1-9]\d*$/.test(String(item.tmdbId || '')) && Boolean(item.collectionRef);
-  return `<div class="title-request-actions">${canRequest ? `<button class="request-button" id="request-now" type="button">${type === 'series' ? 'Request all seasons' : 'This movie only'}</button>` : ''}${canCheckCollection ? '<button class="secondary" id="request-collection" type="button">Missing movies in collection</button>' : ''}</div>${canRequest && type === 'series' ? '<p class="title-request-note">All regular seasons; specials stay separate. Review the episode total before confirming.</p>' : ''}${!canRequest ? `<p class="title-request-note">${esc(item.requestUnavailableReason || 'This title is not currently available to request.')}</p>` : ''}`;
+  return `<div class="title-request-actions">${canRequest ? `<button class="request-button" id="request-now" type="button">${type === 'series' ? 'Request all seasons' : 'Request download'}</button>` : ''}${canCheckCollection ? '<button class="secondary" id="request-collection" type="button">Request collection</button>' : ''}</div>${canRequest && type === 'series' ? '<p class="title-request-note">All regular seasons; specials stay separate. Review the episode total before confirming.</p>' : ''}${!canRequest ? `<p class="title-request-note">${esc(item.requestUnavailableReason || 'This title is not currently available to request.')}</p>` : ''}`;
 }
 
 function titlePageContent(data, type, from) {
@@ -1368,8 +1368,8 @@ async function loadHealth() {
 }
 
 $('#account').onclick = () => { location.hash = '#/account'; };
-function closeNavigation(){const button=$('#mobile-menu');button.setAttribute('aria-expanded','false');button.setAttribute('aria-label',`Open navigation menu; current section ${button.dataset.section||'Home'}`);$('#primary-nav').classList.remove('open');}
-$('#mobile-menu').onclick = () => { const button=$('#mobile-menu'),expanded=button.getAttribute('aria-expanded')==='true';if(expanded){closeNavigation();return;}button.setAttribute('aria-expanded','true');button.setAttribute('aria-label',`Close navigation menu; current section ${button.dataset.section||'Home'}`);$('#primary-nav').classList.add('open'); };
+function closeNavigation(){const button=$('#mobile-menu');button.textContent='Menu';button.setAttribute('aria-expanded','false');button.setAttribute('aria-label',`Open navigation menu; current section ${button.dataset.section||'Home'}`);$('#primary-nav').classList.remove('open');}
+$('#mobile-menu').onclick = () => { const button=$('#mobile-menu'),expanded=button.getAttribute('aria-expanded')==='true';if(expanded){closeNavigation();return;}button.textContent='Close';button.setAttribute('aria-expanded','true');button.setAttribute('aria-label',`Close navigation menu; current section ${button.dataset.section||'Home'}`);$('#primary-nav').classList.add('open'); };
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&$('#primary-nav').classList.contains('open')){closeNavigation();$('#mobile-menu').focus();}});
 document.addEventListener('click',event=>{const menu=$('#primary-nav'),button=$('#mobile-menu');if(menu.classList.contains('open')&&!menu.contains(event.target)&&!button.contains(event.target))closeNavigation();});
 $('#close-details').onclick = () => $('#details').close();
