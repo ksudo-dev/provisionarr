@@ -108,6 +108,7 @@ async function refreshNotificationCount() {
 }
 
 function setNavVisibility() {
+  if (typeof window !== 'undefined') window.ProvisionarrTutorial?.syncUser(bootstrap.authenticated ? bootstrap.user : null);
   $$('[data-audience]').forEach(element => {
     const visible = element.dataset.audience === 'all' || bootstrap.ownerAuthenticated || (!bootstrap.adminConfigured && element.dataset.route === 'settings');
     element.hidden = !visible;
@@ -347,7 +348,7 @@ async function prepareMediaProposal(mediaRef, item = activeItem, scope) {
   try {
     const preview = await api('/api/requests/preview',{method:'POST',body:JSON.stringify({mediaRef,...(scope === 'collection' ? {scope} : {})})});
     showProposal({mediaRef, title:item?.title || 'this title', ...preview});
-  } catch(error) { showToast(error.message); }
+  } catch(error) { showToast(error.message); window.ProvisionarrTutorial?.failed(); }
 }
 
 function showProposal(proposal) {
@@ -371,10 +372,11 @@ function showProposal(proposal) {
     try {
       const result = await api('/api/requests', {method:'POST', body:JSON.stringify({mediaRef:proposal.mediaRef,previewId:proposal.previewId})});
       $('#confirm-dialog').close();
+      window.ProvisionarrTutorial?.requested();
       showToast(result.message || `${result.title} was requested.`);
       if (location.hash.startsWith('#/requests')) setTimeout(renderRequests, 500);
       if (location.hash.startsWith('#/title/')) route();
-    } catch (error) { $('#confirm-action').disabled = false; showToast(error.message); }
+    } catch (error) { $('#confirm-action').disabled = false; showToast(error.message); window.ProvisionarrTutorial?.failed(); }
   };
   $('#cancel-action').onclick = async () => {
     $('#confirm-dialog').close();
@@ -551,32 +553,34 @@ async function renderHome(params = new URLSearchParams()) {
   $('#catalog-context').onchange = event => { state.set('type',event.target.value); state.delete('genre'); navigate(); };
   $('#catalog-upcoming').onchange = event => { if (event.target.checked) state.set('upcoming','1'); else state.delete('upcoming'); navigate(); };
   let options = null;
-  try {
-    options = await api(`/api/discover/options?type=${type}&region=${encodeURIComponent(state.get('region'))}`);
-    if (generation !== routeGeneration) return;
-    if (options.configured) {
-      const regions = options.regions?.length ? options.regions : [{id:state.get('region'),name:state.get('region')}];
-      $('#discover-region').innerHTML = discoverOptionList(regions,state.get('region'));
-      $('#discover-provider').innerHTML = discoverOptionList(options.providers,state.get('provider') || '','All services');
-      $('#discover-genre').innerHTML = discoverOptionList(options.genres,state.get('genre') || '','All genres');
-      ['region','provider','genre'].forEach(key => {
-        const select = $(`#discover-${key}`);
-        select.disabled = false;
-        select.onchange = () => { if (select.value) state.set(key,select.value); else state.delete(key); if (key === 'region') state.delete('provider'); navigate(); };
-      });
-    } else {
+  const loadOptions = (async () => {
+    try {
+      options = await api(`/api/discover/options?type=${type}&region=${encodeURIComponent(state.get('region'))}`);
+      if (generation !== routeGeneration) return;
+      if (options.configured) {
+        const regions = options.regions?.length ? options.regions : [{id:state.get('region'),name:state.get('region')}];
+        $('#discover-region').innerHTML = discoverOptionList(regions,state.get('region'));
+        $('#discover-provider').innerHTML = discoverOptionList(options.providers,state.get('provider') || '','All services');
+        $('#discover-genre').innerHTML = discoverOptionList(options.genres,state.get('genre') || '','All genres');
+        ['region','provider','genre'].forEach(key => {
+          const select = $(`#discover-${key}`);
+          select.disabled = false;
+          select.onchange = () => { if (select.value) state.set(key,select.value); else state.delete(key); if (key === 'region') state.delete('provider'); navigate(); };
+        });
+      } else {
+        $('#discover-provider').innerHTML = '<option>Services unavailable</option>';
+        $('#discover-genre').innerHTML = '<option>Genres unavailable</option>';
+        $('#discover-provider-status').hidden = false;
+        $('#discover-provider-status').textContent = 'Streaming discovery is not configured. Showing available recommendations from connected services.';
+      }
+    } catch {
+      if (generation !== routeGeneration) return;
       $('#discover-provider').innerHTML = '<option>Services unavailable</option>';
       $('#discover-genre').innerHTML = '<option>Genres unavailable</option>';
       $('#discover-provider-status').hidden = false;
-      $('#discover-provider-status').textContent = 'Streaming discovery is not configured. Showing available recommendations from connected services.';
+      $('#discover-provider-status').textContent = 'Discovery filters are temporarily unavailable. Available catalog results are shown below.';
     }
-  } catch {
-    if (generation !== routeGeneration) return;
-    $('#discover-provider').innerHTML = '<option>Services unavailable</option>';
-    $('#discover-genre').innerHTML = '<option>Genres unavailable</option>';
-    $('#discover-provider-status').hidden = false;
-    $('#discover-provider-status').textContent = 'Discovery filters are temporarily unavailable. Available catalog results are shown below.';
-  }
+  })();
   const load = async (refresh = false) => {
     const loadId = ++discoverLoad;
     const query = new URLSearchParams(state);
@@ -615,7 +619,7 @@ async function renderHome(params = new URLSearchParams()) {
     }
   };
   $('#discover-refresh').onclick = () => load(true);
-  await load();
+  await Promise.all([loadOptions, load()]);
 }
 
 async function renderSearch(query = '', params = new URLSearchParams()) {
@@ -1214,7 +1218,7 @@ async function renderDownloads() {
 }
 
 function auditLabel(action) {
-  return ({login:'Signed in',login_failed:'Failed sign-in',logout:'Signed out',owner_setup:'Administrator account created',settings_updated:'Settings changed',user_created:'User added',user_deleted:'User removed',user_emby_mapping_updated:'Emby profile link changed',account_updated:'Account updated',password_changed:'Password changed',request_confirmed:'Request confirmed',request_held:'Request held for approval',pending_request_approved:'Waiting request approved',pending_request_cancelled:'Waiting request cancelled',proposal_cancelled:'Confirmation cancelled',download_recheck:'Download recheck started',release_rejection_confirmed:'Unsafe release removal confirmed',release_rejected:'Release removed and replacement started',notification_test_sent:'Test email sent',orchestration_connection_saved:'ARR service connection saved',stack_bundle_generated:'Stack bundle generated',orchestration_applied:'Guided ARR settings applied',orchestration_apply_failed:'Guided ARR settings failed',orchestration_rolled_back:'ARR settings backup restored',orchestration_rollback_failed:'ARR settings rollback failed'})[action] || String(action || 'System event').replaceAll('_',' ');
+  return ({login:'Signed in',login_failed:'Failed sign-in',logout:'Signed out',owner_setup:'Administrator account created',settings_updated:'Settings changed',user_created:'User added',user_deleted:'User removed',user_emby_mapping_updated:'Emby profile link changed',account_updated:'Account updated',password_changed:'Password changed',user_password_reset:'User password reset',request_confirmed:'Request confirmed',request_held:'Request held for approval',pending_request_approved:'Waiting request approved',pending_request_cancelled:'Waiting request cancelled',proposal_cancelled:'Confirmation cancelled',download_recheck:'Download recheck started',release_rejection_confirmed:'Unsafe release removal confirmed',release_rejected:'Release removed and replacement started',notification_test_sent:'Test email sent',orchestration_connection_saved:'ARR service connection saved',stack_bundle_generated:'Stack bundle generated',orchestration_applied:'Guided ARR settings applied',orchestration_apply_failed:'Guided ARR settings failed',orchestration_rolled_back:'ARR settings backup restored',orchestration_rollback_failed:'ARR settings rollback failed'})[action] || String(action || 'System event').replaceAll('_',' ');
 }
 
 function auditDescription(entry) {
@@ -1273,14 +1277,14 @@ async function renderSettings(section = 'general') {
   try {
     const [{settings, profiles, embyUsers = []}, {users}] = await Promise.all([api('/api/admin/settings'), api('/api/admin/users')]);
     const embyOptions = user => `<option value="">Use the shared library</option>${embyUsers.map(profile => `<option value="${esc(profile.id)}" ${user.preferences?.embyUserId === profile.id ? 'selected' : ''}>${esc(profile.name)}</option>`).join('')}`;
-    $('#page').innerHTML = `<section class="page-heading"><div><small>OWNER-ONLY</small><h1>Settings</h1><p>Control request limits, storage warnings, notifications, users, and account security.</p></div></section><div class="settings-layout"><nav class="settings-nav" aria-label="Settings sections"><a href="#/settings?section=general">General</a><a href="#/settings?section=appearance">Appearance</a><a href="#/settings?section=requests">Requests</a><a href="#/settings?section=notifications">Notifications</a><a href="#/settings?section=users">Users</a><a href="#/settings?section=security">Security</a></nav><div><form id="settings-form"><section class="settings-group" id="general"><h2>General</h2><p class="settings-copy">Provisionarr applies these choices through the connected ARR services.</p><div class="form-grid two"><label>Application name<input name="appName" value="${esc(settings.appName)}"></label><label>Discovery items per rail<input name="discoveryLimit" type="number" min="4" max="24" value="${esc(settings.discoveryLimit)}"></label><label>Storage warning (GB free)<input name="minFreeGb" type="number" value="${esc(settings.minFreeGb)}"></label><label>Storage warning (% free)<input name="minFreePercent" type="number" value="${esc(settings.minFreePercent)}"></label></div></section><section class="settings-group" id="requests-settings"><h2>Requests</h2><div class="form-grid two"><label>Movie quality profile<select name="movieQualityProfileId">${profiles.movies.map(p => `<option value="${p.id}" ${Number(settings.movieQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label><label>TV quality profile<select name="tvQualityProfileId">${profiles.tv.map(p => `<option value="${p.id}" ${Number(settings.tvQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>${settingToggle('autoSearch','Start searching after a request',settings.autoSearch)}${settingToggle('allowUserRefetch','Allow users to retry ordinary failed requests',settings.allowUserRefetch)}</section><section class="settings-group" id="notifications-settings"><h2>Email notifications</h2><p class="settings-copy">Save settings before sending a test. For Gmail, use smtp.gmail.com, port 465, implicit TLS, your full Gmail address, and a Google app password. Provisionarr stores the password on this server and never returns it to the browser.</p><div class="form-grid two"><label>SMTP host<input name="smtpHost" value="${esc(settings.smtpHost || '')}" placeholder="smtp.example.com"></label><label>Port<input name="smtpPort" type="number" value="${esc(settings.smtpPort || 587)}"></label><label>Username<input name="smtpUser" value="${esc(settings.smtpUser || '')}" autocomplete="off"></label><label>Password<input name="smtpPass" type="password" placeholder="${settings.smtpPasswordSet ? 'Saved; leave blank to keep' : 'SMTP password'}" autocomplete="new-password"></label><label>From address<input name="smtpFrom" value="${esc(settings.smtpFrom || '')}" placeholder="Provisionarr &lt;arr@example.com&gt;"></label></div>${settingToggle('smtpSecure','Use implicit TLS',settings.smtpSecure)}${settingToggle('notificationsEnabled','Enable notifications',settings.notificationsEnabled)}${settingToggle('notifyAvailable','When a request is ready',settings.notifyAvailable)}${settingToggle('notifyFailed','When a request needs attention',settings.notifyFailed)}${settingToggle('notifyDiskLow','When storage is low',settings.notifyDiskLow)}<button type="button" class="secondary" id="test-email">Send test email</button></section><button class="request-button save-settings" type="submit">Save settings</button></form><section class="settings-group" id="users-settings"><h2>Users</h2><p class="settings-copy">Each person has a separate account and request history. Link an Emby profile to use that person's watch history for recommendations.</p><div id="user-list" class="request-list">${users.map(user => `<article class="request-row user-admin-row"><div class="user-identity"><strong>${esc(user.displayName)}</strong><span>@${esc(user.username)}${user.email ? ` · ${esc(user.email)}` : ''}</span></div><label class="emby-link">Emby recommendation profile<select data-emby-user="${esc(user.id)}">${embyOptions(user)}</select></label><div class="user-actions"><button class="text-button" data-save-emby-user="${esc(user.id)}" type="button">Save profile</button>${user.role !== 'owner' ? `<button class="text-button danger" data-delete-user="${esc(user.id)}" type="button">Remove</button>` : '<b class="request-status">ADMIN</b>'}</div></article>`).join('')}</div><form id="user-form" class="form-grid two compact"><label>Username<input name="username" required></label><label>Display name<input name="displayName" required></label><label>Email<input name="email" type="email"></label><label>Temporary password<input name="password" type="password" minlength="10" required></label><button class="secondary" type="submit">Add user</button></form></section><section class="settings-group" id="security-settings"><h2>Security</h2><p class="settings-copy">Changing the administrator password signs out every active session for that account.</p><form id="password-form" class="form-grid two"><label>Current password<input name="currentPassword" type="password" required autocomplete="current-password"></label><label>New password<input name="newPassword" type="password" minlength="10" required autocomplete="new-password"></label><button class="secondary" type="submit">Change password</button></form></section></div></div>`;
+    $('#page').innerHTML = `<section class="page-heading"><div><small>OWNER-ONLY</small><h1>Settings</h1><p>Control request limits, storage warnings, notifications, users, and account security.</p></div></section><div class="settings-layout"><nav class="settings-nav" aria-label="Settings sections"><a href="#/settings?section=general">General</a><a href="#/settings?section=appearance">Appearance</a><a href="#/settings?section=requests">Requests</a><a href="#/settings?section=notifications">Notifications</a><a href="#/settings?section=users">Users</a><a href="#/settings?section=security">Security</a></nav><div><form id="settings-form"><section class="settings-group" id="general"><h2>General</h2><p class="settings-copy">Provisionarr applies these choices through the connected ARR services.</p><div class="form-grid two"><label>Application name<input name="appName" value="${esc(settings.appName)}"></label><label>Discovery items per rail<input name="discoveryLimit" type="number" min="4" max="24" value="${esc(settings.discoveryLimit)}"></label><label>Storage warning (GB free)<input name="minFreeGb" type="number" value="${esc(settings.minFreeGb)}"></label><label>Storage warning (% free)<input name="minFreePercent" type="number" value="${esc(settings.minFreePercent)}"></label></div></section><section class="settings-group" id="requests-settings"><h2>Requests</h2><div class="form-grid two"><label>Movie quality profile<select name="movieQualityProfileId">${profiles.movies.map(p => `<option value="${p.id}" ${Number(settings.movieQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label><label>TV quality profile<select name="tvQualityProfileId">${profiles.tv.map(p => `<option value="${p.id}" ${Number(settings.tvQualityProfileId) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label></div>${settingToggle('autoSearch','Start searching after a request',settings.autoSearch)}${settingToggle('allowUserRefetch','Allow users to retry ordinary failed requests',settings.allowUserRefetch)}</section><section class="settings-group" id="notifications-settings"><h2>Email notifications</h2><p class="settings-copy">Save settings before sending a test. For Gmail, use smtp.gmail.com, port 465, implicit TLS, your full Gmail address, and a Google app password. Provisionarr stores the password on this server and never returns it to the browser.</p><div class="form-grid two"><label>SMTP host<input name="smtpHost" value="${esc(settings.smtpHost || '')}" placeholder="smtp.example.com"></label><label>Port<input name="smtpPort" type="number" value="${esc(settings.smtpPort || 587)}"></label><label>Username<input name="smtpUser" value="${esc(settings.smtpUser || '')}" autocomplete="off"></label><label>Password<input name="smtpPass" type="password" placeholder="${settings.smtpPasswordSet ? 'Saved; leave blank to keep' : 'SMTP password'}" autocomplete="new-password"></label><label>From address<input name="smtpFrom" value="${esc(settings.smtpFrom || '')}" placeholder="Provisionarr &lt;arr@example.com&gt;"></label></div>${settingToggle('smtpSecure','Use implicit TLS',settings.smtpSecure)}${settingToggle('notificationsEnabled','Enable notifications',settings.notificationsEnabled)}${settingToggle('notifyAvailable','When a request is ready',settings.notifyAvailable)}${settingToggle('notifyFailed','When a request needs attention',settings.notifyFailed)}${settingToggle('notifyDiskLow','When storage is low',settings.notifyDiskLow)}<button type="button" class="secondary" id="test-email">Send test email</button></section><button class="request-button save-settings" type="submit">Save settings</button></form><section class="settings-group" id="users-settings"><h2>Users</h2><p class="settings-copy">Each person has a separate account and request history. Link an Emby profile to use that person's watch history for recommendations.</p><div id="user-list" class="request-list">${users.map(user => `<article class="request-row user-admin-row"><div class="user-identity"><strong>${esc(user.displayName)}</strong><span>@${esc(user.username)}${user.email ? ` · ${esc(user.email)}` : ''}</span></div><label class="emby-link">Emby recommendation profile<select data-emby-user="${esc(user.id)}">${embyOptions(user)}</select></label><div class="user-actions"><button class="text-button" data-save-emby-user="${esc(user.id)}" type="button">Save profile</button>${user.role === 'user' ? `<button class="text-button" data-reset-user="${esc(user.id)}" type="button">Reset password</button>` : ''}${user.role !== 'owner' ? `<button class="text-button danger" data-delete-user="${esc(user.id)}" type="button">Remove</button>` : '<b class="request-status">ADMIN</b>'}</div></article>`).join('')}</div><form id="user-form" class="form-grid two compact"><label>Username<input name="username" required></label><label>Display name<input name="displayName" required></label><label>Email<input name="email" type="email"></label><label>Temporary password<input name="password" type="password" minlength="10" required></label><button class="secondary" type="submit">Add user</button></form></section><section class="settings-group" id="security-settings"><h2>Security</h2><p class="settings-copy">Changing the administrator password signs out every active session for that account.</p><form id="password-form" class="form-grid two"><label>Current password<input name="currentPassword" type="password" required autocomplete="current-password"></label><label>New password<input name="newPassword" type="password" minlength="10" required autocomplete="new-password"></label><button class="secondary" type="submit">Change password</button></form></section></div></div>`;
     $('#requests-settings .form-grid').insertAdjacentHTML('beforeend', `<label>Active requests per user<input name="userActiveRequestLimit" type="number" min="1" max="20" value="${esc(settings.userActiveRequestLimit || 3)}"></label>`);
     $('#requests-settings').insertAdjacentHTML('beforeend', `${settingToggle('userAutoApprove','Automatically approve requests within each user allotment',settings.userAutoApprove)}${settingToggle('pauseRequestsWhenStorageLow','Pause user requests when storage is low',settings.pauseRequestsWhenStorageLow)}`);
     window.ProvisionarrAppearance?.mountSettings?.();
     $('#requests-settings').insertAdjacentHTML('beforeend', window.ProvisionarrRequestPolicy?.settingsMarkup(settings) || '');
     $$('.user-admin-row').forEach((row, index) => row.insertAdjacentHTML('beforeend', window.ProvisionarrRequestPolicy?.userOverridesMarkup([users[index]]) || ''));
     window.ProvisionarrRequestPolicy?.bindUserQuotaOverrides({container:$('#users-settings'),api,showToast,onChanged:()=>renderSettings('users')});
-    bindSettings(settings);
+    bindSettings(settings,users);
     const sectionIds = {general:'general',appearance:'appearance-settings',requests:'requests-settings',notifications:'notifications-settings',users:'users-settings',security:'security-settings'};
     const target = document.getElementById(sectionIds[section] || sectionIds.general);
     const activeSection = sectionIds[section] ? section : 'general';
@@ -1289,7 +1293,39 @@ async function renderSettings(section = 'general') {
   } catch (error) { $('#page').innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
 }
 
-function bindSettings(settings) {
+function bindUserPasswordReset(users) {
+  $$('[data-reset-user]').forEach(button => button.onclick = () => {
+    const user=users.find(row=>row.id===button.dataset.resetUser&&row.role==='user');
+    if(!user)return;
+    const dialog=document.createElement('dialog');
+    dialog.setAttribute('aria-labelledby','reset-password-title');
+    dialog.setAttribute('aria-describedby','reset-password-note');
+    dialog.innerHTML=`<form class="confirm-card" id="reset-user-password-form"><h2 id="reset-password-title">Reset password</h2><p id="reset-password-user"></p><p id="reset-password-note">This signs this user out on every device. Give them the new password so they can sign in again.</p><div class="form-grid"><label>New password<input name="newPassword" type="password" minlength="10" maxlength="256" autocomplete="new-password" required></label><label>Repeat new password<input name="confirmPassword" type="password" minlength="10" maxlength="256" autocomplete="new-password" required></label></div><p id="reset-password-error" role="alert"></p><div class="confirm-actions"><button class="request-button" type="submit">Reset password</button><button class="secondary" type="button" data-cancel-reset>Cancel</button></div></form>`;
+    document.body.append(dialog);
+    dialog.querySelector('#reset-password-user').textContent=`For ${user.displayName} (@${user.username})`;
+    const form=dialog.querySelector('form'),submit=form.querySelector('[type="submit"]'),errorBox=dialog.querySelector('#reset-password-error');
+    dialog.querySelector('[data-cancel-reset]').onclick=()=>dialog.close();
+    dialog.addEventListener('close',()=>{form.reset();dialog.remove();if(button.isConnected)button.focus();},{once:true});
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(submit.disabled)return;
+      errorBox.textContent='';
+      if(form.elements.newPassword.value!==form.elements.confirmPassword.value){errorBox.textContent='The passwords do not match. Try again.';form.elements.confirmPassword.focus();return;}
+      submit.disabled=true;
+      try{
+        await api(`/api/admin/users/${encodeURIComponent(user.id)}/password`,{method:'PUT',body:JSON.stringify({newPassword:form.elements.newPassword.value})});
+        if(dialog.open)dialog.close();
+        showToast(`Password reset for ${user.displayName}.`);
+      }catch(error){errorBox.textContent=error.message;}
+      finally{form.reset();submit.disabled=false;}
+    };
+    dialog.showModal();
+    form.elements.newPassword.focus();
+  });
+}
+
+function bindSettings(settings,users=[]) {
+  bindUserPasswordReset(users);
   $('#settings-form').onsubmit = async event => {
     event.preventDefault();
     const form = event.currentTarget, data = Object.fromEntries(new FormData(form));

@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/appearance.css">
   <link rel="stylesheet" href="/request-policy.css">
+  <link rel="stylesheet" href="/tutorial.css">
 </head>
 <body>
   <a class="skip-link" href="#page">Skip to content</a>
@@ -40,6 +41,14 @@
         <button id="account" class="icon-button" type="button">Sign in</button>
       </div>
     </header>
+    <div class="search-tools" id="search-tools" hidden>
+      <form id="global-search" role="search" aria-label="Search the catalog">
+        <label class="sr-only" for="global-query">Search movies and shows</label>
+        <input id="global-query" type="search" placeholder="Search movies and shows" autocomplete="off" required maxlength="200">
+        <button type="submit">Search</button>
+      </form>
+      <button id="tutorial-start" class="secondary" type="button" hidden>Help me request</button>
+    </div>
     <button class="nav-backdrop" tabindex="-1" aria-label="Close navigation menu" type="button"></button>
     <div class="app-shell">
       <aside class="sidebar" aria-label="Application navigation">
@@ -88,6 +97,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/appearance.js"></script>
   <script src="/request-policy.js"></script>
+  <script src="/tutorial.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -1502,12 +1502,18 @@ async function titleDetails(type,source,id,user) {
   const service=services[type==='movie'?'radarr':'sonarr'],errors=[],storage=[],owner=user.role==='owner';
   const report=(source,message)=>{if(!errors.some(error=>error.source===source&&error.message===message))errors.push({source,message});};
   let item={kind:type,serviceId:service.id,service:service.label,[`${source}Id`]:id},embyRaw=null,arrRaw=null,arrCollection=null,libraryChecked=!EMBY_URL&&!EMBY_API_KEY,arrChecked=false;
-  if(source==='emby'){embyRaw=await embyTitleItem(id,type);item=embyTitleMetadata(embyRaw);libraryChecked=true;}
+  const [metadataRead,arrRead,libraryRead]=await Promise.allSettled([
+    source==='emby'?embyTitleItem(id,type):(source==='tmdb'||source==='tvdb')&&tmdbDiscovery.configured()?tmdbDiscovery.details({type,id,source}):Promise.resolve(null),
+    api(service,service.library),
+    source!=='emby'&&EMBY_URL&&EMBY_API_KEY?embyLibrary():Promise.resolve(null)
+  ]);
+  if(source==='emby'){if(metadataRead.status==='rejected')throw metadataRead.reason;embyRaw=metadataRead.value;item=embyTitleMetadata(embyRaw);libraryChecked=true;}
   if(source==='tmdb'||source==='tvdb'){
-    if(tmdbDiscovery.configured())try{item={...item,...await tmdbDiscovery.details({type,id,source})};}catch{report('tmdb','Catalog metadata is temporarily unavailable.');}
+    if(metadataRead.status==='fulfilled')item={...item,...metadataRead.value};else report('tmdb','Catalog metadata is temporarily unavailable.');
   }
   try{
-    const result=await api(service,service.library);if(result.status<200||result.status>=300||!Array.isArray(result.data))throw new Error();
+    if(arrRead.status==='rejected')throw arrRead.reason;
+    const result=arrRead.value;if(result.status<200||result.status>=300||!Array.isArray(result.data))throw new Error();
     arrChecked=true;
     const matches=result.data.filter(raw=>source==='arr'?String(raw.id)===id:sameTitleIdentity(item,mapMedia(raw,service)));
     arrRaw=matches[0]||null;
@@ -1515,7 +1521,7 @@ async function titleDetails(type,source,id,user) {
     if(matches.length===1)arrCollection=arrRaw?.collection;
   }catch{report(service.id,`${service.label} catalog details are temporarily unavailable.`);}
   if(!embyRaw&&EMBY_URL&&EMBY_API_KEY){
-    try{const library=await embyLibrary();libraryChecked=library.connected;const match=library.items.find(row=>sameTitleIdentity(item,row));if(match)embyRaw=await embyTitleItem(String(match.embyId),type);}catch{libraryChecked=false;report('emby','Emby availability could not be checked.');}
+    try{if(libraryRead.status==='rejected')throw libraryRead.reason;const library=libraryRead.value;libraryChecked=library.connected;const match=library.items.find(row=>sameTitleIdentity(item,row));if(match)embyRaw=await embyTitleItem(String(match.embyId),type);}catch{libraryChecked=false;report('emby','Emby availability could not be checked.');}
   }else if(!libraryChecked)report('emby','Emby availability could not be checked.');
   if(embyRaw){const catalogItem=item.attribution?item:null;item={...mergeTitleMetadata(item,embyTitleMetadata(embyRaw)),arrId:arrRaw?.id||null};item=await fillEmbyCastImages(item,catalogItem);}
   let requestItem=null;
@@ -1530,18 +1536,24 @@ async function titleDetails(type,source,id,user) {
     }catch{report(service.id,'Request eligibility could not be verified.');}
   }
   if(!item.title)throw titleError(errors.length?'Title details are temporarily unavailable.':'That title was not found.',errors.length?502:404);
+  const [arrEpisodesRead,arrFilesRead,embySeasonsRead,embyEpisodesRead]=type==='series'?await Promise.allSettled([
+    arrRaw?api(service,`/api/v3/episode?seriesId=${encodeURIComponent(arrRaw.id)}`):null,
+    arrRaw&&owner?api(service,`/api/v3/episodefile?seriesId=${encodeURIComponent(arrRaw.id)}`):null,
+    embyRaw?embyTitleChildren(String(embyRaw.Id),'Seasons'):null,
+    embyRaw?embyTitleChildren(String(embyRaw.Id),'Episodes'):null
+  ]):[];
   let availability=titleAvailability(embyRaw?type==='series'?'unknown':embyHasFile(embyRaw)?'available':'unknown':!libraryChecked?'unknown':arrRaw?.hasFile?'available':arrRaw?(arrRaw.monitored===false?'missing':'monitored'):arrChecked?'missing':'unknown');
   const seasonMap=new Map(),episodeMap=new Map();
   function season(number,metadata={}){if(!Number.isInteger(number)||number<0)return null;const previous=seasonMap.get(number)||{seasonNumber:number,name:number===0?'Specials':`Season ${number}`,episodeCount:0,episodes:[]};const value={...previous,...metadata};seasonMap.set(number,value);return value;}
   for(const entry of item.seasons||[])season(Number(entry.seasonNumber),{name:entry.name||entry.seasonTitle||(Number(entry.seasonNumber)===0?'Specials':`Season ${entry.seasonNumber}`),overview:entry.overview||'',poster:entry.poster||null,episodeCount:Number(entry.episodeCount||entry.statistics?.totalEpisodeCount)||0});
   if(type==='series'&&arrRaw){
     for(const entry of arrRaw.seasons||[])season(Number(entry.seasonNumber),{episodeCount:Number(entry.statistics?.totalEpisodeCount)||seasonMap.get(Number(entry.seasonNumber))?.episodeCount||0});
-    try{const result=await api(service,`/api/v3/episode?seriesId=${encodeURIComponent(arrRaw.id)}`);if(result.status<200||result.status>=300||!Array.isArray(result.data))throw new Error();for(const raw of result.data){if(!season(Number(raw.seasonNumber))||!Number.isInteger(raw.episodeNumber))continue;episodeMap.set(`${raw.seasonNumber}:${raw.episodeNumber}`,{episodeNumber:raw.episodeNumber,seasonNumber:raw.seasonNumber,title:raw.title||`Episode ${raw.episodeNumber}`,overview:raw.overview||'',airDate:raw.airDateUtc||raw.airDate||null,runtimeMinutes:Number(raw.runtime)||null,availability:titleAvailability(raw.hasFile?'available':'missing')});}}
+    try{if(arrEpisodesRead.status==='rejected')throw arrEpisodesRead.reason;const result=arrEpisodesRead.value;if(result.status<200||result.status>=300||!Array.isArray(result.data))throw new Error();for(const raw of result.data){if(!season(Number(raw.seasonNumber))||!Number.isInteger(raw.episodeNumber))continue;episodeMap.set(`${raw.seasonNumber}:${raw.episodeNumber}`,{episodeNumber:raw.episodeNumber,seasonNumber:raw.seasonNumber,title:raw.title||`Episode ${raw.episodeNumber}`,overview:raw.overview||'',airDate:raw.airDateUtc||raw.airDate||null,runtimeMinutes:Number(raw.runtime)||null,availability:titleAvailability(raw.hasFile?'available':'missing')});}}
     catch{report(service.id,'Episode details are temporarily unavailable.');}
-    if(owner)try{const result=await api(service,`/api/v3/episodefile?seriesId=${encodeURIComponent(arrRaw.id)}`);if(result.status<200||result.status>=300||!Array.isArray(result.data))throw new Error();for(const file of result.data)storage.push(...titleStorage(file,'Sonarr',{seasonNumber:file.seasonNumber??null}));}catch{report(service.id,'Episode file details are temporarily unavailable.');}
+    if(owner)try{if(arrFilesRead.status==='rejected')throw arrFilesRead.reason;const result=arrFilesRead.value;if(result.status<200||result.status>=300||!Array.isArray(result.data))throw new Error();for(const file of result.data)storage.push(...titleStorage(file,'Sonarr',{seasonNumber:file.seasonNumber??null}));}catch{report(service.id,'Episode file details are temporarily unavailable.');}
   }
   if(type==='series'&&embyRaw){
-    const results=await Promise.allSettled([embyTitleChildren(String(embyRaw.Id),'Seasons'),embyTitleChildren(String(embyRaw.Id),'Episodes')]);
+    const results=[embySeasonsRead,embyEpisodesRead];
     if(results[0].status==='fulfilled')for(const raw of results[0].value)season(Number(raw.IndexNumber),{name:raw.Name||`Season ${raw.IndexNumber}`,overview:raw.Overview||'',poster:raw.ImageTags?.Primary?`/api/images/emby/${encodeURIComponent(raw.Id)}`:null,episodeCount:Number(raw.ChildCount)||seasonMap.get(Number(raw.IndexNumber))?.episodeCount||0});
     else report('emby','Emby season details are temporarily unavailable.');
     if(results[1].status==='fulfilled')for(const raw of results[1].value){const number=Number(raw.ParentIndexNumber),episodeNumber=Number(raw.IndexNumber);if(!season(number)||!Number.isInteger(episodeNumber)||episodeNumber<0)continue;episodeMap.set(`${number}:${episodeNumber}`,{episodeNumber,seasonNumber:number,title:raw.Name||`Episode ${episodeNumber}`,overview:raw.Overview||'',airDate:raw.PremiereDate||null,runtimeMinutes:Number(raw.RunTimeTicks)>0?Math.round(Number(raw.RunTimeTicks)/600000000):null,availability:titleAvailability(embyHasFile(raw)?'available':'missing')});if(owner)storage.push(...titleStorage(raw,'Emby',{seasonNumber:number,episodeNumber}));}
@@ -1582,16 +1594,21 @@ function diskStatus() {
   try { const text = require('child_process').execFileSync('df', ['-Pk', MEDIA_ROOT], {encoding:'utf8'}).trim().split('\n').pop().trim().split(/\s+/); const total=Number(text[1])*1024, used=Number(text[2])*1024, free=Number(text[3])*1024, percent=Number(text[4].replace('%','')); return {path: MEDIA_ROOT, total, used, free, freeGb: +(free/1073741824).toFixed(1), freePercent: +(100-percent).toFixed(1), low: free/1073741824 < Number(runtimeSettings.minFreeGb||MIN_FREE_GB) || 100-percent < Number(runtimeSettings.minFreePercent||MIN_FREE_PERCENT)}; } catch (e) { return {path: MEDIA_ROOT, low: true, error: 'Media disk is not mounted or cannot be read.'}; }
 }
 async function collectHealth() {
-  const checks = await Promise.all(Object.values(services).filter(s=>s.id!=='prowlarr').map(async s => { try { const r=await api(s,'/api/v3/system/status'); return {id:s.id,label:s.label,ok:r.status>=200&&r.status<300,version:r.data.version}; } catch(e) { return {id:s.id,label:s.label,ok:false,error:e.message}; } }));
-  try { const r=await api(services.prowlarr,services.prowlarr.system); checks.push({id:'prowlarr',label:'Prowlarr',ok:r.status>=200&&r.status<300,version:r.data?.version||null}); } catch(e) { checks.push({id:'prowlarr',label:'Prowlarr',ok:false,error:e.message}); }
+  const results=await Promise.all(Object.values(services).map(async s=>{
+    const indexer=s.id==='prowlarr',queuePath=s.type==='series'?'/api/v3/queue?page=1&pageSize=50&includeUnknownSeriesItems=true':'/api/v3/queue?page=1&pageSize=50&includeUnknownMovieItems=true';
+    const [status,health,queue]=await Promise.allSettled([api(s,indexer?s.system:'/api/v3/system/status'),api(s,indexer?s.health:'/api/v3/health'),indexer?Promise.resolve(null):api(s,queuePath)]);
+    const check=status.status==='fulfilled'?{id:s.id,label:s.label,ok:status.value.status>=200&&status.value.status<300,version:status.value.data?.version}: {id:s.id,label:s.label,ok:false,error:status.reason.message};
+    const alerts=[];
+    if(health.status==='fulfilled')for(const x of (Array.isArray(health.value.data)?health.value.data:[]))alerts.push({id:`${s.id}-${indexer?x.source||x.message:x.message}`,level:x.type||'warning',service:s.label,message:x.message||(indexer?'Indexer health needs attention':'Health check needs attention')});
+    else if(indexer)alerts.push({id:'prowlarr-down',level:'error',service:s.label,message:'Prowlarr is unavailable.'});
+    if(queue.status==='fulfilled')for(const item of (queue.value?.data?.records||[]))if(item.status==='failed'||item.trackedDownloadStatus==='warning'||item.trackedDownloadStatus==='error')alerts.push({id:`queue-${s.id}-${item.id}`,level:'error',service:s.label,message:`Download needs attention: ${item.title||'unknown item'}${item.errorMessage?`: ${item.errorMessage}`:''}`});
+    return {check,alerts};
+  }));
+  const checks=results.map(result=>result.check);
   const disk=diskStatus(); const alerts=[];
   if (disk.low) alerts.push({id:'disk',level:'warning',service:'Storage',message:disk.error || `Only ${disk.freeGb} GB (${disk.freePercent}%) remains on the media disk.`});
   checks.filter(x=>!x.ok).forEach(x=>alerts.push({id:x.id,level:'error',service:x.label,message:'Service is unavailable.'}));
-  for (const s of Object.values(services)) {
-    try { const r=await api(s,'/api/v3/health'); for(const x of (Array.isArray(r.data)?r.data:[])) alerts.push({id:`${s.id}-${x.message}`,level:x.type||'warning',service:s.label,message:x.message||'Health check needs attention'}); } catch {}
-    try { const queuePath=s.type==='series'?'/api/v3/queue?page=1&pageSize=50&includeUnknownSeriesItems=true':'/api/v3/queue?page=1&pageSize=50&includeUnknownMovieItems=true'; const q=await api(s,queuePath); for(const item of (q.data?.records||[])) if(item.status==='failed'||item.trackedDownloadStatus==='warning'||item.trackedDownloadStatus==='error') alerts.push({id:`queue-${s.id}-${item.id}`,level:'error',service:s.label,message:`Download needs attention: ${item.title||'unknown item'}${item.errorMessage?`: ${item.errorMessage}`:''}`}); } catch {}
-  }
-  try { const r=await api(services.prowlarr,services.prowlarr.health); for(const x of (Array.isArray(r.data)?r.data:[])) alerts.push({id:`prowlarr-${x.source||x.message}`,level:x.type||'warning',service:'Prowlarr',message:x.message||'Indexer health needs attention'}); } catch { alerts.push({id:'prowlarr-down',level:'error',service:'Prowlarr',message:'Prowlarr is unavailable.'}); }
+  for(const result of results)alerts.push(...result.alerts);
   return {checkedAt:new Date().toISOString(),services:checks,disk,alerts};
 }
 let healthMemo={value:null,expires:0,promise:null};
@@ -1938,6 +1955,23 @@ async function route(req,res,pathname,query) {
   if((pathname==='/api/account/password'||pathname==='/api/admin/password')&&req.method==='PUT'){const s=requireUser(req,res,true);if(!s)return;const body=await readBody(req),users=loadUsers(),user=users.find(x=>x.id===s.user.id);if(!passwordValid(String(body.currentPassword||''),user))return json(res,403,{error:'Current password is incorrect.'});if(String(body.newPassword||'').length<10)return json(res,400,{error:'Use at least 10 characters.'});Object.assign(user,passwordHash(String(body.newPassword)));saveUsers(users);if(user.role==='owner')atomicWriteJson(ADMIN_FILE,{salt:user.salt,hash:user.hash});for(const [key,session] of sessions)if(session.userId===user.id)sessions.delete(key);saveSessions();audit(req,'password_changed',{userId:user.id});return json(res,200,{ok:true},{'set-cookie':sessionCookie('',0)});}
   if(pathname==='/api/quota'&&req.method==='GET'){const s=requireUser(req,res);if(!s)return;const quota=await quotaStatus(s.user);return json(res,200,{policy:quota.policy,usage:quota.usage,pendingAllowanceRequest:publicAllowanceRequest(quota.pendingAllowanceRequest)});}
   if(pathname==='/api/allowance-requests'&&req.method==='POST'){const s=requireUser(req,res,true);if(!s)return;if(s.role==='owner')return json(res,400,{error:'The owner account is quota-exempt.'});if(limited(req,'allowance-request',4,60*60*1000))return json(res,429,{error:'Please wait before submitting another allowance request.'});const body=await readBody(req),requestedItems=Number(body.requestedItems),reason=String(body.reason||'').trim().slice(0,240),requestId=body.requestId?String(body.requestId):null;if(!Number.isInteger(requestedItems)||requestedItems<1||requestedItems>100)return json(res,400,{error:'Request from 1 to 100 extra items.'});if(reason.length<3)return json(res,400,{error:'Add a short reason for the owner.'});if(requestId&&!loadRequests().some(record=>record.id===requestId&&record.requestedBy===s.user.id&&record.status==='pending_approval'))return json(res,404,{error:'The linked held request was not found.'});const current=await quotaStatus(s.user),windows=Object.entries(current.policy.windows).filter(([,window])=>window.limit!==null).map(([name])=>name),created=quotaStore.requestAllowance({userId:s.user.id,requestedItems,reason,requestId,windows});if(created.created){queueAllowanceMessages(created.request,'submitted');audit(req,'allowance_request_submitted',{allowanceRequestId:created.request.id,userId:s.user.id,requestedItems});}return json(res,created.created?201:200,{ok:true,deduplicated:!created.created,allowanceRequest:publicAllowanceRequest(created.request)});}
+  if(/^\/api\/admin\/users\/[^/]+\/password$/.test(pathname)&&req.method==='PUT'){
+    if(!requireAdmin(req,res,true))return;
+    const body=await readBody(req);
+    if(!body||Array.isArray(body)||typeof body.newPassword!=='string')return json(res,400,{error:'Enter a new password.'});
+    if(body.newPassword.length<10||body.newPassword.length>256)return json(res,400,{error:'Use between 10 and 256 characters.'});
+    const users=loadUsers(),target=users.find(user=>user.id===pathname.split('/')[4]);
+    if(!target)return json(res,404,{error:'User not found.'});
+    if(target.role!=='user')return json(res,400,{error:'Only ordinary user passwords can be reset here.'});
+    Object.assign(target,passwordHash(body.newPassword));
+    for(const [key,session] of sessions)if(session.userId===target.id)sessions.delete(key);
+    try{
+      atomicWriteJson(SESSION_FILE,[...sessions]);
+      saveUsers(users);
+    }catch{return json(res,503,{error:'The password could not be saved. Please try again.'});}
+    audit(req,'user_password_reset',{userId:target.id});
+    return json(res,200,{ok:true});
+  }
   const titleMatch=pathname.match(/^\/api\/titles\/(movie|series)\/(tmdb|tvdb|emby|arr)\/([^/]+)$/);
   if(titleMatch&&req.method==='GET'){const session=requireUser(req,res);if(!session)return;return json(res,200,await titleDetails(titleMatch[1],titleMatch[2],titleMatch[3],session.user));}
   if(pathname==='/api/discover/category'&&req.method==='GET'){const s=requireUser(req,res);if(!s)return;return json(res,200,await discoverCategory(s.user,query));}

@@ -15,8 +15,8 @@ async function fixture(t, options = {}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'provisionarr-titles-')),calls=[];
   const owned=options.owned||[movie,series],arrMovies=options.arrMovies||[],arrSeries=options.arrSeries||[];
   const upstream=http.createServer((req,res)=>{
-    const url=new URL(req.url,'http://fixture');calls.push({method:req.method,url:req.url});res.setHeader('content-type','application/json');
-    const send=value=>res.end(JSON.stringify(value));
+    const url=new URL(req.url,'http://fixture'),call={method:req.method,url:req.url,startedAt:performance.now()};calls.push(call);res.setHeader('content-type','application/json');
+    const send=value=>{const finish=()=>{call.finishedAt=performance.now();res.end(JSON.stringify(value));};if(options.upstreamDelayMs)setTimeout(finish,options.upstreamDelayMs);else finish();};
     if(url.pathname==='/Items'){
       if(options.embyDown){res.statusCode=503;return send({});}
       const rows=(url.searchParams.has('Ids')?owned.filter(item=>item.Id===url.searchParams.get('Ids')):owned).map(item=>{const row={...item};if(options.requireMetadataFields)for(const field of ['ProductionYear','PremiereDate','CommunityRating'])if(!String(url.searchParams.get('Fields')).split(',').includes(field))delete row[field];return row;});
@@ -122,6 +122,31 @@ test('wrong media types, nonexistent items and invalid locators do not fabricate
 test('verified new title issues fresh request references on every direct load',async t=>{
   const f=await fixture(t,{tmdb:{kind:'movie',serviceId:'radarr',tmdbId:505,title:'New movie'},lookup:[{tmdbId:505,title:'New movie',year:2025}]});
   const a=await (await f.get('/api/titles/movie/tmdb/505')).json(),b=await (await f.get('/api/titles/movie/tmdb/505')).json();assert.equal(a.item.requestable,true);assert.ok(a.item.mediaRef);assert.notEqual(a.item.mediaRef,b.item.mediaRef);assert.equal(a.item.detailPath,'#/title/movie/tmdb/505');
+});
+
+test('cold title pages overlap ARR and Emby inventory reads without caching request eligibility',async t=>{
+  const f=await fixture(t,{upstreamDelayMs:100,owned:[],tmdb:{kind:'movie',serviceId:'radarr',tmdbId:505,title:'New movie'},lookup:[{tmdbId:505,title:'New movie'}]});
+  const result=await(await f.get('/api/titles/movie/tmdb/505')).json();
+  assert.equal(result.item.requestable,true);
+  const inventory=f.calls.find(call=>call.url==='/api/v3/movie'),library=f.calls.find(call=>call.url.startsWith('/Items?'));
+  assert.ok(inventory.startedAt<library.finishedAt&&library.startedAt<inventory.finishedAt,'independent slow inventory reads must overlap');
+  const again=await(await f.get('/api/titles/movie/tmdb/505')).json();
+  assert.notEqual(result.item.mediaRef,again.item.mediaRef);
+  assert.equal(f.calls.filter(call=>call.url==='/api/v3/movie').length,2);
+  assert.equal(f.calls.filter(call=>call.url.startsWith('/api/v3/movie/lookup')).length,2);
+});
+
+test('series pages fetch episodes, owner files and Emby children concurrently without exposing storage to users',async t=>{
+  const f=await fixture(t,{upstreamDelayMs:100,arrSeries:[{id:9,title:'Owned show',tvdbId:202,seasons:[{seasonNumber:1}]}]});
+  const owner=await f.login('owner');
+  const result=await(await f.get('/api/titles/series/emby/series-1',owner)).json();
+  assert.equal(result.availability.status,'partial');
+  const reads=f.calls.filter(call=>call.url.startsWith('/api/v3/episode')||call.url.startsWith('/Shows/'));
+  assert.equal(reads.length,4);
+  assert.ok(Math.max(...reads.map(call=>call.startedAt))<Math.min(...reads.map(call=>call.finishedAt)),'all four detail reads must overlap');
+  const start=f.calls.length,user=await(await f.get('/api/titles/series/emby/series-1')).json();
+  assert.equal(Object.hasOwn(user,'storage'),false);
+  assert.equal(f.calls.slice(start).some(call=>call.url.startsWith('/api/v3/episodefile')),false);
 });
 
 test('collection choices require verified membership without fetching another collection endpoint',async t=>{
