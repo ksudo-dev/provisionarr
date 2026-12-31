@@ -125,12 +125,53 @@ test.afterAll(async () => {
   if(root)fs.rmSync(root,{recursive:true,force:true});
 });
 
+test('Settings sidebar moves to each section without refetching or losing edits', async ({page}) => {
+  await page.setViewportSize({width:1340,height:760});
+  const login=await page.request.post(baseURL+'/api/auth/login',{data:{username:'owner',password}});
+  expect(login.ok()).toBeTruthy();
+  const reads=[];
+  page.on('request', req => {
+    if (/\/api\/admin\/(settings|users)$/.test(req.url())) reads.push(req.url());
+  });
+  await page.goto(baseURL+'/#/settings');
+  const sidebar=page.locator('.settings-nav');
+  const draft=page.getByLabel('Application name');
+  await draft.fill('Unsaved changes');
+  const choose=async section=>{
+    const link=sidebar.locator(`[href="#/settings?section=${section}"]`);
+    await link.click();
+    await expect(link).toHaveAttribute('aria-current','page');
+    await expect(sidebar.locator('[aria-current]')).toHaveCount(1);
+    const heading=page.locator(section==='general'?'#general h2':`#${section}-settings h2`).first();
+    await expect(heading).toBeInViewport({ratio:1});
+    await expect.poll(()=>heading.evaluate(node=>node.getBoundingClientRect().top-document.querySelector('.topbar').getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(0);
+  };
+  await choose('users');
+  expect(reads).toHaveLength(2);
+  await expect(draft).toHaveValue('Unsaved changes');
+  await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
+  await choose('users');
+  for(const section of ['security','notifications','requests','appearance','general']) await choose(section);
+  await page.goBack();
+  await expect(sidebar.locator('[aria-current]')).toHaveText('Appearance');
+  await page.goForward();
+  await expect(sidebar.locator('[aria-current]')).toHaveText('General');
+  await expect(draft).toHaveValue('Unsaved changes');
+  expect(reads).toHaveLength(2);
+  await page.setViewportSize({width:390,height:844});
+  await choose('security');
+  await page.reload();
+  await expect(sidebar.locator('[aria-current]')).toHaveText('Security');
+  await expect(page.locator('#security-settings h2')).toBeInViewport();
+});
+
 test('owner connects and reviews compatible ARR services without exposing keys', async ({page},testInfo) => {
   await page.goto(`${baseURL}/#/account`);
   await page.getByLabel('Username').fill('owner');
   await page.getByLabel('Password').fill(password);
   await page.locator('#login-form').getByRole('button',{name:'Sign in'}).click();
-  await expect(page).toHaveURL(/#\/guided-setup$/);
+  await expect(page).toHaveURL(/#\/admin$/);
+  await page.goto(`${baseURL}/#/guided-setup`);
   await expect(page.getByRole('heading',{name:'How do you want to set up Provisionarr?'})).toBeVisible();
   await page.getByRole('button',{name:/Connect an existing stack/}).click();
 
@@ -236,22 +277,20 @@ test('discovery and search keep movies separate from TV shows', async ({page}) =
   await page.getByLabel('Username').fill('owner');
   await page.getByLabel('Password').fill(password);
   await page.locator('#login-form').getByRole('button',{name:'Sign in'}).click();
-  await expect(page).toHaveURL(/#\/guided-setup$/);
+  await expect(page).toHaveURL(/#\/admin$/);
   await page.goto(`${baseURL}/#/home`);
-  const movieDiscovery=page.locator('.media-category').filter({has:page.getByRole('heading',{name:'Movies',exact:true})});
-  await expect(movieDiscovery.getByRole('button',{name:'View Movie Alpha'})).toBeVisible();
-  await expect(movieDiscovery.getByRole('button',{name:'View Movie Beta'})).toBeVisible();
-  await expect(movieDiscovery.getByRole('button',{name:'View Movie Gamma'})).toBeVisible();
-  await expect(movieDiscovery).not.toContainText('Show Alpha');
+  await expect(page.getByRole('button',{name:'View Movie Alpha'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'View Movie Beta'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'View Movie Gamma'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'View Show Alpha'})).toHaveCount(0);
   await page.locator('#catalog-context').selectOption('series');
-  await expect(page).toHaveURL(/#\/home\?type=series$/);
-  const typedShowDiscovery=page.locator('.media-category').filter({has:page.getByRole('heading',{name:'TV shows',exact:true})});
-  await expect(typedShowDiscovery.getByRole('button',{name:'View Show Alpha'})).toBeVisible();
-  await expect(typedShowDiscovery.getByRole('button',{name:'View Show Beta'})).toBeVisible();
-  await expect(typedShowDiscovery.getByRole('button',{name:'View Show Gamma'})).toBeVisible();
-  await expect(typedShowDiscovery).not.toContainText('Movie Alpha');
+  await expect(page).toHaveURL(/#\/home\?type=series&region=US$/);
+  await expect(page.getByRole('button',{name:'View Show Alpha'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'View Show Beta'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'View Show Gamma'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'View Movie Alpha'})).toHaveCount(0);
   await page.goto(`${baseURL}/#/home`);
-  await expect(page.locator('.media-category').filter({has:page.getByRole('heading',{name:'TV shows',exact:true})})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'View Show Alpha'})).toHaveCount(0);
 
   await page.route('**/api/search?*',route=>route.fulfill({
     contentType:'application/json',

@@ -1,0 +1,31 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const Module = require('node:module');
+
+test('failed email is retried without losing or duplicating inbox alerts', async t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'provisionarr-email-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  process.env.PROVISIONARR_REQUEST_LOG=path.join(root,'requests.json');
+  process.env.PROVISIONARR_MEDIA_ROOT=root;
+  fs.writeFileSync(path.join(root,'users.json'),JSON.stringify([{id:'u',email:'user@example.com',role:'user',preferences:{}}]));
+  fs.writeFileSync(path.join(root,'requests.json'),JSON.stringify([{id:'1',service:'Fixture',title:'Example',requestedBy:'u',status:'available'}]));
+  fs.writeFileSync(path.join(root,'settings.json'),JSON.stringify({smtpHost:'smtp.example.test',smtpFrom:'sender@example.com',minFreeGb:1,minFreePercent:1}));
+  let attempts=0;const messages=[];const original=Module._load;
+  Module._load=function(name,...args){if(name==='nodemailer')return {createTransport:()=>({sendMail:async message=>{attempts++;if(attempts===1)throw Object.assign(new Error('temporary failure'),{code:'ETIMEDOUT'});messages.push(message);return {accepted:[message.to]};}})};return original.call(this,name,...args);};
+  t.after(()=>{Module._load=original;});
+  const {checkNotifications}=require('../server');
+  await checkNotifications();
+  const read=()=>JSON.parse(fs.readFileSync(path.join(root,'notification-state.json')));
+  assert.equal(read().notifications.length,1);
+  assert.equal(read().emailQueue.length,1);
+  await checkNotifications();
+  assert.equal(read().notifications.length,1);
+  assert.equal(read().emailQueue.length,0);
+  assert.equal(attempts,2);
+  assert.equal(messages[0].to,'user@example.com');
+  await checkNotifications();
+  assert.equal(attempts,2);
+});

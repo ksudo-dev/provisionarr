@@ -1,4 +1,10 @@
 const historicalPublicDataAllowances = [
+  ...['user', 'sender'].map(name => ({
+    path: 'test/email-notifications.test.js',
+    rule: 'personal email address',
+    value: name + '@' + 'example.test',
+    blobs: new Set([['26141dd12d74af3b', '7f55cbccdb59391fa', '5bf5e19'].join('')]),
+  })),
   {
     path: 'test/discovery-catalog.test.js',
     rule: 'private IPv4 address',
