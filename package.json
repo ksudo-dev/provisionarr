@@ -29,6 +29,8 @@
     "test:e2e:qa": "playwright test test/ui.spec.js"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "^14.2.0",
+    "@simplewebauthn/server": "^14.2.1",
     "nodemailer": "10.6.0"
   },
   "devDependencies": {

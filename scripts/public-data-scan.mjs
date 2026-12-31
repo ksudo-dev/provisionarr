@@ -7,6 +7,16 @@ const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: '
 const findings = [];
 const seenBlobs = new Set();
 
+function scanPath(ref, path) {
+  const name = path.split('/').at(-1);
+  if (/^(?:data|artifacts|backups|private)\//i.test(path)
+      || (name === '.env' || name.startsWith('.env.')) && name !== '.env.example'
+      || /\.(?:pem|key|p12|pfx|sqlite3?|db(?:-wal|-shm)?)$/i.test(name)
+      || name === 'setup-token.txt') {
+    findings.push({rule: 'Private runtime or credential file', ref, path, line: 1});
+  }
+}
+
 const rules = [
   {
     name: 'Linux account home path',
@@ -76,6 +86,7 @@ for (const commit of commits) {
     const blobAtPath = `${blob}\0${path}`;
     if (type !== 'blob' || seenBlobs.has(blobAtPath)) continue;
     seenBlobs.add(blobAtPath);
+    scanPath(commit.slice(0, 12), path);
     const content = gitText(['show', `${commit}:${path}`], null).toString('utf8');
     scanText(commit.slice(0, 12), path, content, blob);
     scanReleasePolicy(commit.slice(0, 12), path, content);
@@ -84,6 +95,7 @@ for (const commit of commits) {
 
 const paths = gitText(['ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0').filter(Boolean);
 for (const path of paths) {
+  scanPath('working-tree', path);
   try {
     const content = readFileSync(join(root, path), 'utf8');
     scanText('working-tree', path, content);

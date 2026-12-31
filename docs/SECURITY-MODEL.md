@@ -20,3 +20,9 @@ Mutations use short-lived, single-use, user-bound proposals. A visible confirmat
 - The container runs without unnecessary capabilities and without a broad host configuration mount in the standalone deployment.
 - Reverse-proxy headers are ignored by default. `PROVISIONARR_TRUST_PROXY=true` is valid only when direct access to the application port is blocked.
 - `PROVISIONARR_SECURE_COOKIES=true` is required when HTTPS is the only supported browser entry point.
+
+## Passkey boundary
+
+Passkeys are disabled unless both `PROVISIONARR_WEBAUTHN_ORIGIN` and `PROVISIONARR_WEBAUTHN_RP_ID` are configured. Provisionarr verifies the exact configured origin and RP ID instead of trusting request host headers. Registration requires an authenticated session, a CSRF token, the configured origin and device verification. It does not recheck the password. A compromised session can therefore enroll a new credential. Removing a passkey requires the current password.
+
+WebAuthn challenges expire after five minutes, are bound to their user, session, and purpose where applicable, and are consumed before verification. Provisionarr stores public credential material in `/data/passkeys.json`; authenticator private keys and biometric data never enter the application. See [Passkeys](PASSKEYS.md) for proxy configuration, hostname migration, and rollback limits.

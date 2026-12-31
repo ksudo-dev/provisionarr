@@ -73,7 +73,7 @@ test('upstream transport accepts private HTTP services and rejects public plaint
   assert.equal(typeof upstreamTransport(privateUrl([172,20,0,2],8989), 'Sonarr').request, 'function');
   assert.equal(typeof upstreamTransport(privateUrl([192,168,50,2],7878), 'Radarr').request, 'function');
   assert.equal(typeof upstreamTransport(privateUrl([100,64,1,2],9696), 'Prowlarr').request, 'function');
-  assert.equal(typeof upstreamTransport(new URL('http://nucbox:8096'), 'Emby').request, 'function');
+  assert.equal(typeof upstreamTransport(new URL('http://media-host:8096'), 'Emby').request, 'function');
   assert.throws(() => upstreamTransport(new URL('http://127.0.0.1.attacker.example:8989'), 'Sonarr'), /plaintext HTTP/);
   assert.throws(() => upstreamTransport(new URL('http://sonarr.example.invalid:8989'), 'Sonarr'), /plaintext HTTP/);
   assert.throws(() => upstreamTransport(new URL('http://169.254.169.254/latest/meta-data'), 'Media'), /plaintext HTTP/);

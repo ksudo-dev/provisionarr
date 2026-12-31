@@ -1,6 +1,6 @@
 # Upgrade and rollback
 
-These steps apply to the standalone `compose.yaml` installation. The bind mount `./data:/data` stores accounts, sessions, requests, settings, audit records, and notifications outside the container image.
+These steps apply to the standalone `compose.yaml` installation. The bind mount `./data:/data` stores accounts, sessions, passkey public credentials, requests, settings, audit records, and notifications outside the container image.
 
 ## Before an upgrade
 
@@ -63,3 +63,5 @@ curl --fail --silent http://127.0.0.1:3000/api/bootstrap
 ```
 
 Keep the renamed failed data directory until the restored release has passed login, request-history, and settings checks.
+
+When passkeys are enabled, test password sign-in and passkey sign-in after the upgrade. A change to `PROVISIONARR_WEBAUTHN_RP_ID` requires new passkey registrations; follow the hostname migration steps in [PASSKEYS.md](PASSKEYS.md).

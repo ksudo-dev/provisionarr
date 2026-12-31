@@ -125,6 +125,46 @@ test.afterAll(async () => {
   if(root)fs.rmSync(root,{recursive:true,force:true});
 });
 
+test('Settings sidebar moves to each section without refetching or losing edits', async ({page}) => {
+  await page.setViewportSize({width:1340,height:760});
+  const login=await page.request.post(baseURL+'/api/auth/login',{data:{username:'owner',password}});
+  expect(login.ok()).toBeTruthy();
+  const reads=[];
+  page.on('request', req => {
+    if (/\/api\/admin\/(settings|users)$/.test(req.url())) reads.push(req.url());
+  });
+  await page.goto(baseURL+'/#/settings');
+  const sidebar=page.locator('.settings-nav');
+  const draft=page.getByLabel('Application name');
+  await draft.fill('Unsaved changes');
+  const choose=async section=>{
+    const link=sidebar.locator(`[href="#/settings?section=${section}"]`);
+    await link.click();
+    await expect(link).toHaveAttribute('aria-current','page');
+    await expect(sidebar.locator('[aria-current]')).toHaveCount(1);
+    const heading=page.locator(section==='general'?'#general h2':`#${section}-settings h2`).first();
+    await expect(heading).toBeInViewport({ratio:1});
+    await expect.poll(()=>heading.evaluate(node=>node.getBoundingClientRect().top-document.querySelector('.topbar').getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(0);
+  };
+  await choose('users');
+  expect(reads).toHaveLength(2);
+  await expect(draft).toHaveValue('Unsaved changes');
+  await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
+  await choose('users');
+  for(const section of ['security','notifications','requests','appearance','general']) await choose(section);
+  await page.goBack();
+  await expect(sidebar.locator('[aria-current]')).toHaveText('Appearance');
+  await page.goForward();
+  await expect(sidebar.locator('[aria-current]')).toHaveText('General');
+  await expect(draft).toHaveValue('Unsaved changes');
+  expect(reads).toHaveLength(2);
+  await page.setViewportSize({width:390,height:844});
+  await choose('security');
+  await page.reload();
+  await expect(sidebar.locator('[aria-current]')).toHaveText('Security');
+  await expect(page.locator('#security-settings h2')).toBeInViewport();
+});
+
 test('owner connects and reviews compatible ARR services without exposing keys', async ({page},testInfo) => {
   await page.goto(`${baseURL}/#/account`);
   await page.getByLabel('Username').fill('owner');

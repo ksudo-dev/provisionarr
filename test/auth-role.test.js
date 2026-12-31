@@ -43,8 +43,14 @@ test('ordinary users never receive owner access', async t => {
   assert.equal(bootstrap.user.role, 'user');
   const admin = await fetch(`${base}/api/admin/overview`, {headers:{cookie}});
   assert.equal(admin.status, 403);
-  const browsing = await Promise.all(Array.from({length:240},()=>fetch(`${base}/api/bootstrap`,{headers:{cookie}})));
-  assert.equal(browsing.every(response=>response.status===200),true);
+  for (let batch = 0; batch < 12; batch++) {
+    const browsing = await Promise.all(Array.from({length:20}, async () => {
+      const response = await fetch(`${base}/api/bootstrap`, {headers:{cookie}});
+      await response.arrayBuffer();
+      return response.status;
+    }));
+    assert.equal(browsing.every(status => status === 200), true);
+  }
   const rawToken=cookie.split('=')[1];
   const sessionFile=fs.readFileSync(path.join(root,'sessions.json'),'utf8');
   assert.equal(sessionFile.includes(rawToken),false);

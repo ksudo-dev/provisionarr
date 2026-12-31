@@ -43,6 +43,20 @@ test('fixture catalog desktop navigation covers discovery, search, Library, sort
   expect(state.errors).toEqual([]);
 });
 
+test('Discover shelves hide scrollbars while wheel, keyboard, and arrow controls remain available',async({page})=>{
+  const state={errors:[]};await fixtureRoutes(page,state);await page.setViewportSize({width:1440,height:1000});await login(page);
+  const rail=page.locator('.discover-poster-rail').first();await expect(rail).toBeVisible();
+  await rail.evaluate(node=>{const card=node.firstElementChild;for(let index=0;index<8;index++)node.append(card.cloneNode(true));});
+  const styles=await rail.evaluate(node=>({firefox:getComputedStyle(node).scrollbarWidth,webkit:getComputedStyle(node,'::-webkit-scrollbar').display,overflow:getComputedStyle(node).overflowX,maximum:node.scrollWidth-node.clientWidth}));
+  expect(styles.firefox).toBe('none');expect(styles.webkit).toBe('none');expect(styles.overflow).toBe('auto');expect(styles.maximum).toBeGreaterThan(100);
+  await screenshot(page,'desktop-discovery-hidden-scrollbars.png');
+  await rail.hover();await page.mouse.wheel(0,240);await expect.poll(()=>rail.evaluate(node=>node.scrollLeft)).toBeGreaterThan(0);
+  await rail.press('Home');await expect.poll(()=>rail.evaluate(node=>node.scrollLeft)).toBe(0);
+  await rail.press('End');await expect.poll(()=>rail.evaluate(node=>Math.round(node.scrollLeft))).toBe(await rail.evaluate(node=>Math.round(node.scrollWidth-node.clientWidth)));
+  await page.getByRole('button',{name:/Previous .* titles/}).first().click();await expect.poll(()=>rail.evaluate(node=>node.scrollLeft)).toBeLessThan(styles.maximum);
+  expect(state.errors).toEqual([]);
+});
+
 test('fixture catalog reports loading, typed empty, and error states',async({page})=>{
   const state={errors:[],delay:400};await fixtureRoutes(page,state);await login(page);await expect(page.getByText('Loading recommendations…')).toBeVisible();await expect(page.getByRole('button',{name:'View Synthetic Movie Fresh'})).toBeVisible();state.delay=0;state.empty=true;
   await page.goto(`${baseURL}/#/home?type=movie`);await screenshot(page,'desktop-discovery-empty.png');await expect(page.locator('.catalog-state strong')).toHaveText('No new movies right now.');await page.goto(`${baseURL}/#/home?type=series`);await expect(page.getByText('TV shows recommendations are unavailable.')).toBeVisible();state.empty=false;state.error=true;
