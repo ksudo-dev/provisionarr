@@ -5,8 +5,9 @@ same request and administration interface.
 
 ## Supported core
 
-The core product connects to an existing Sonarr, Radarr, Prowlarr, and
-qBittorrent installation. It provides:
+The core product connects to an existing Sonarr and Radarr installation.
+Prowlarr and qBittorrent add owner-only indexer checks and detailed queue
+controls when configured. The core provides:
 
 - separate household and system-administrator accounts;
 - Movie and TV discovery sections, title search, and request confirmation;

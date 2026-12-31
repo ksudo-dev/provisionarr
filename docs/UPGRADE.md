@@ -16,6 +16,7 @@ git describe --tags --always
 install -d -m 700 backups
 tar -czf "backups/provisionarr-data-$(date -u +%Y%m%dT%H%M%SZ).tar.gz" data
 chmod 600 backups/provisionarr-data-*.tar.gz
+tar -tzf backups/provisionarr-data-*.tar.gz >/dev/null
 ```
 
 Copy the backup to storage outside the Provisionarr host before changing the running release. Do not commit the `data` or `backups` directories.

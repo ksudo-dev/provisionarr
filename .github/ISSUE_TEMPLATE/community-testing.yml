@@ -1,0 +1,65 @@
+name: Community testing result
+description: Report a Provisionarr test against synthetic data or a disposable ARR stack.
+title: "[Community testing] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include API keys, cookies, passkey data, setup tokens, private hostnames, IP addresses, filesystem paths, media titles, or usernames.
+  - type: input
+    id: revision
+    attributes:
+      label: Provisionarr revision
+      description: Paste the commit SHA you tested.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install method
+      options:
+        - Docker Compose
+        - Native Node.js service
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system and architecture, without a hostname.
+    validations:
+      required: true
+  - type: checkboxes
+    id: integrations
+    attributes:
+      label: Integrations tested
+      options:
+        - label: Sonarr
+        - label: Radarr
+        - label: Prowlarr
+        - label: qBittorrent
+        - label: Emby
+        - label: TMDB
+        - label: Trakt
+        - label: HTTPS passkeys
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps and result
+      description: Describe what you tested, what you expected, and what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs
+      description: Paste only the smallest relevant excerpt after removing private values.
+      render: shell
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed credentials, tokens, private network details, local paths, personal data, and real media titles.
+          required: true

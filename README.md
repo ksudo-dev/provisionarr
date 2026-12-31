@@ -2,204 +2,122 @@
 
 <img src="public/brand/provisionarr-mark.svg" alt="Provisionarr terminal, media, and wrench mark" width="112">
 
-I built Provisionarr as a request and administration layer for Sonarr,
-Radarr, Prowlarr, and qBittorrent. Household users can search for movies and
-shows, request titles, and track request status. Administrators get a separate
-setup and operations surface.
+Provisionarr is a request and administration layer for an existing Sonarr and
+Radarr installation. Household users can search for movies and shows, submit
+requests, and track their status without receiving upstream API keys.
 
-Service credentials stay on the server. Users don't receive API keys, torrent
-identifiers, filesystem paths, or raw upstream errors.
+The existing-stack core is in production use by the maintainer. Managed-stack
+onboarding remains a preview and keeps write orchestration disabled by default.
 
-## Development status
+## Feature status
 
-The existing-stack request and administration interface is the supported core.
-Managed-stack onboarding is available as preview code on `main`. It remains a
-preview until clean ARM64 and AMD64 installation, upgrade, and rollback checks
-are recorded.
+| Area | Status | Required services |
+| --- | --- | --- |
+| Accounts, search, requests, and request status | Supported core | Sonarr and Radarr |
+| Detailed torrent queue state and controls | Optional | qBittorrent |
+| Indexer application checks and guided linking | Optional | Prowlarr |
+| Shared library and recommendations | Optional | Emby |
+| Trending and discovery shelves | Optional | TMDB and, separately, Trakt |
+| Passkey sign-in | Optional | One stable HTTPS origin |
+| Managed-stack generation and API orchestration | Preview | Sonarr, Radarr, Prowlarr, and qBittorrent |
 
-See [project scope](docs/PROJECT-SCOPE.md) before opening an issue or pull
-request. It separates the supported core, onboarding preview, contribution
-lanes, and deferred work.
+Sonarr and Radarr still need their own working download client and indexers to
+acquire media. Provisionarr does not replace that upstream configuration.
 
-## Onboarding preview
+## Quick start with Docker Compose
 
-The owner-only onboarding work connects and tests Sonarr, Radarr, Prowlarr, and
-qBittorrent through their native APIs. The current preview can:
-
-- create the selected Sonarr and Radarr root folders;
-- register qBittorrent in Sonarr and Radarr with separate TV and movie
-  categories;
-- create and test the Sonarr and Radarr application links in Prowlarr;
-- show every proposed change before it is applied;
-- verify the resulting root folders, download clients, and Prowlarr links; and
-- keep a private backup for one-click rollback.
-
-These capabilities aren't a supported managed installation yet. Keep write
-orchestration disabled outside an isolated test stack.
-
-I don't create indexer-provider credentials. Administrators add indexers in
-Prowlarr, which then synchronizes them to the linked applications.
-
-Keep `PROVISIONARR_ORCHESTRATION_WRITES_ENABLED=false` while reviewing a plan.
-The write path is owner-only and rejects an expired or altered preview.
-
-## Run Provisionarr
-
-You can run Provisionarr in Docker or as a native Node.js service. The web
-service runs without Docker. The generated four-service media bundle uses
-Docker Compose when you select that deployment option. See
-[native installation](docs/NATIVE-INSTALL.md) for the systemd path.
-
-For a local checkout with Node.js 22 or newer:
+Requirements: Git, Docker with Compose, and existing Sonarr and Radarr servers.
 
 ```sh
-npm ci --ignore-scripts
-npm start
+git clone https://github.com/ksudo-dev/provisionarr.git && cd provisionarr && cp .env.example .env && install -d -m 700 data
 ```
 
-The default listener uses port `3000`. Set `PORT` and the documented
-`PROVISIONARR_*` environment variables in a private environment file when the
-default is unsuitable. Never commit that file.
+Edit `.env` with the Sonarr and Radarr URLs and API keys. Leave the Prowlarr,
+qBittorrent, Emby, TMDB, and Trakt values empty when those integrations are not
+being tested.
 
-## Access profiles
+```sh
+docker compose up -d --build && docker compose logs provisionarr
+```
 
-LAN HTTP, a separately configured reverse proxy, and tailnet-only HTTPS are
-supported access profiles. Tailnet-only HTTPS is optional. It does not change
-the application authentication requirement, and it must not expose Sonarr,
-Radarr, Prowlarr, or qBittorrent ports directly.
+Open `http://127.0.0.1:3000`. On an empty data directory, read the one-time
+owner token from `data/setup-token.txt`, complete owner setup, and then delete
+any private copy of that token. Provisionarr deletes its token file after a
+successful setup.
 
-Remote browser access uses HTTPS. A private LAN deployment can remain on HTTP
-when the network boundary is trusted. Tailscale Serve is one private HTTPS
-recipe; a conventional reverse proxy is another. Public tunnel access requires
-its own access policy and release review.
+The supplied Compose file publishes only on loopback. Put a reverse proxy or
+Tailscale Serve in front of it for access from another device. Do not publish
+Sonarr, Radarr, Prowlarr, or qBittorrent ports through Provisionarr.
 
-## Passkeys
+## Integration credentials
 
-Provisionarr can add WebAuthn passkeys to existing accounts while keeping password sign-in available. Passkeys require one exact public HTTPS origin and RP ID; the server doesn't infer either value from reverse-proxy headers.
+| Integration | Where to obtain it | Direct Provisionarr role |
+| --- | --- | --- |
+| Sonarr | Settings, General, Security | TV search, requests, profiles, and status |
+| Radarr | Settings, General, Security | Movie search, requests, profiles, and status |
+| Prowlarr | Settings, General, Security | Optional indexer and application checks |
+| qBittorrent | Web UI account | Optional detailed queue state and controls |
+| Emby | Server API key | Optional library and recommendation state |
+| TMDB | API Read Access Token | Optional discovery shelves |
+| Trakt | Application Client ID | Optional public ranking shelves |
 
-See [passkey setup and migration](docs/PASSKEYS.md) for Tailscale Serve and reverse-proxy examples, stored fields, backup steps, and the effect of an RP ID change.
+Keep credentials in `.env` or private, mounted files. Never commit them. The
+TMDB and Trakt file variables are documented in `.env.example`.
 
-## Requests
+## HTTPS and passkeys
 
-Search accepts an exact movie or series title and an optional season. A
-confirmed request is translated into the native Sonarr or Radarr action. The
-request history reports queue, download, import, ready, and failure states from
-the ARR services and qBittorrent.
+Password sign-in works over loopback HTTP. Passkeys require one exact HTTPS
+origin and a matching WebAuthn RP ID. Set:
 
-Storage holds and request limits are shown before a request is confirmed. A
-held request stays visible to the system administrator instead of silently
-starting a download that the configured storage cannot support.
+```text
+PROVISIONARR_SECURE_COOKIES=true
+PROVISIONARR_WEBAUTHN_ORIGIN=https://provisionarr.example.com
+PROVISIONARR_WEBAUTHN_RP_ID=provisionarr.example.com
+```
 
-## Library and recommendation privacy
+Restart Provisionarr, sign in with a password, and enroll a passkey from
+**Account**. Owners can also manage passkeys from **Settings > Users**. Keep
+password sign-in available as a recovery path. See [passkey setup and hostname
+migration](docs/PASSKEYS.md).
 
-The Library is one shared household catalog: every signed-in Provisionarr user
-can browse the same owned Movies and TV shows, with the same sort and paging
-rules. Personal viewing history is not part of that catalog. A linked Emby
-profile is used only for that person's recommendation seeds and visible
-reasons; those recommendations and reasons are never shared with another user.
-See [catalog privacy](docs/CATALOG-PRIVACY.md) for the access-policy boundary.
+## Backup, upgrade, and rollback
 
-Each movie or series opens on its own detail page. Library pages read metadata,
-seasons, episodes and file information from Emby, including titles that were
-never requested through Provisionarr. Administrators can inspect reported file
-paths, sizes and quality; ordinary accounts receive availability and their own
-request status. These pages don't expose another user's viewing history.
-Title links work after reload or sign-in and retain the browse filters in their
-back link. Download requests still require confirmation.
+The `./data` bind mount contains accounts, sessions, passkey public
+credentials, settings, requests, and audit records. Back it up before changing
+the checked-out revision or container image.
 
-## Discover sources
+See [upgrade and rollback](docs/UPGRADE.md) for the verified archive, code
+rollback, and data restore procedure. Do not run `docker compose down
+--volumes` against a deployment that stores data in named volumes.
 
-Discover can use TMDB for weekly trending, popular, top-rated and recent-release
-movie and TV shelves. Region, streaming service and genre filters use TMDB's
-catalog and JustWatch-backed subscription availability. A service filter does
-not represent that service's own popularity chart. New releases means titles
-released in the last 90 days, not titles recently added to a streaming service.
+## Community testing
 
-Each shelf scrolls horizontally. Its heading and final **View all** card open
-the same category page, with the selected media type and filters preserved.
-Category pages provide a poster grid and pagination; title details link back
-to that category. Arrows are disabled when there is nothing to scroll toward.
+Start with the [community testing guide](docs/COMMUNITY-TESTING.md). It covers
+an empty-data setup, a Sonarr/Radarr-only pass, optional Prowlarr and
+qBittorrent checks, restart persistence, and rollback evidence without real
+downloads.
 
-Categories keep their own rankings: a title can appear in both Trending and
-Most watched, but it appears only once within a category's browsing session.
-Discovery scans additional source pages after excluding owned and filtered
-titles. Restrictive filters can still produce short or empty pages; the next
-page control remains available when the source has more candidates. If a
-cached browsing session expires, the page offers a restart instead of silently
-skipping results.
+Useful project references:
 
-Create a [TMDB developer application](https://www.themoviedb.org/settings/api)
-and save its **API Read Access Token** in a private file outside the repository.
-Set `PROVISIONARR_TMDB_TOKEN_FILE` to the file's path inside the container. The
-app user must be able to read it; group and other permissions must be disabled
-(for example, mode `600`). Mount the file read-only, or place it in the existing
-private data volume. Don't put the token itself in Compose, an image, or Git.
+- [release notes for the current candidate](docs/RELEASE-NOTES.md)
+- [project scope](docs/PROJECT-SCOPE.md)
+- [native installation](docs/NATIVE-INSTALL.md)
+- [security model](docs/SECURITY-MODEL.md)
+- [support policy](docs/SUPPORT.md)
+- [release evidence](docs/RELEASE-EVIDENCE.md)
 
-Feed responses are cached for 15 minutes. Refresh requests a new feed, subject
-to provider backoff and a one-minute per-user refresh limit. TV titles without
-a usable Sonarr identifier remain visible with requesting disabled.
+## Development
 
-Shared Emby ownership is checked independently of linked viewing profiles, and
-owned titles are excluded from every shelf. If a configured Emby server cannot
-be checked, Discover reports that problem instead of showing unchecked titles.
-Private recommendation seeds remain isolated per user. Clearing
-`PROVISIONARR_TMDB_TOKEN_FILE` and restarting restores the legacy catalog path;
-it doesn't alter requests or library data.
+Node.js 22 or newer is required.
 
-The interface includes TMDB and JustWatch attribution. Check
-[TMDB's terms and attribution requirements](https://developer.themoviedb.org/docs/faq)
-before distributing an instance. Additional ranking services aren't connected
-by a TMDB token; each needs its own supported integration and access terms.
+```sh
+npm ci --ignore-scripts && npm test
+```
 
-### Trakt public lists
-
-With TMDB configured, Trakt adds trending and weekly most-watched movie and TV
-shelves. Trakt supplies the rankings. Provisionarr first looks up each title
-by its exact ID through Radarr or Sonarr for available artwork and metadata.
-TMDB fills missing fields and validates the existing catalog filters; streaming
-availability still comes from TMDB's provider data. Emby ownership and duplicate
-checks still apply. A Trakt outage leaves the available TMDB shelves usable.
-
-Create a [Trakt application](https://developer.trakt.tv/apps), save its Client ID
-in a private file readable only by the application user, and set
-`PROVISIONARR_TRAKT_CLIENT_ID_FILE` to its path inside the container. Public
-lists don't require OAuth, PKCE, a Client Secret, or access to personal watch
-history. The registration form's development redirect is unused by this
-integration; Allowed origins can stay empty because requests run on the server.
-
-Trakt responses are cached for 15 minutes, with request coalescing and rate-limit
-backoff. Provisionarr doesn't hotlink Trakt's image CDN. Clear the Trakt file
-setting and restart to remove these shelves without changing library data or
-requests. Review [Trakt's app requirements](https://developer.trakt.tv/docs/create-an-app)
-before distributing an instance; public distribution requires the appropriate
-Production access. Provisionarr uses Trakt but is not endorsed or certified by Trakt.
-
-## Generated stack deployment
-
-Guided setup can generate pinned Compose, environment, and instruction files
-for Sonarr, Radarr, Prowlarr, and qBittorrent. Generation only returns files.
-The separate host command provides dry-run, apply, verify, and rollback actions.
-
-See [generated stack deployment](docs/STACK-DEPLOYMENT.md) for the commands and
-the data-preserving rollback behavior.
-
-## Operations and project status
-
-- [Upgrade and rollback](docs/UPGRADE.md)
-- [Passkey setup and migration](docs/PASSKEYS.md)
-- [Generated stack deployment](docs/STACK-DEPLOYMENT.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Project scope](docs/PROJECT-SCOPE.md)
-- [Support policy](docs/SUPPORT.md)
-- [Security policy](SECURITY.md)
-- [Release checklist](docs/RELEASE-CHECKLIST.md)
-- [Roadmap](docs/ROADMAP.md)
-
-Release status and test results are recorded in
-[release evidence](docs/RELEASE-EVIDENCE.md). A pending item is not a passed
-release gate.
+The test suite uses synthetic services and data. See `package.json` for the
+browser, architecture, upgrade, and public-safety checks used by the project.
 
 ## License
 
-I license Provisionarr under the GNU Affero General Public License v3.0 only
+Provisionarr is licensed under the GNU Affero General Public License v3.0 only
 (`AGPL-3.0-only`).

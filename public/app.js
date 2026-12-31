@@ -1461,6 +1461,7 @@ async function route() {
   const raw = location.hash.replace(/^#\//, '') || 'home';
   const [name, queryString] = raw.split('?');
   setNav(name);
+  if (!bootstrap.adminConfigured) return renderSetup();
   if (bootstrap.adminConfigured && !bootstrap.authenticated && name !== 'account') { const returnTo=safeReturnHash(location.hash); location.hash=returnTo?`#/account?${new URLSearchParams({returnTo})}`:'#/account'; return renderAccount(); }
   const params = new URLSearchParams(queryString || '');
   const titleRoute = name.match(/^title\/(movie|series)\/(tmdb|tvdb|emby|arr)\/([a-zA-Z0-9_-]+)$/);
