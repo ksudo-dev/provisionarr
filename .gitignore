@@ -24,3 +24,7 @@ setup-token.txt
 .DS_Store
 .idea/
 .vscode/
+
+# Local Docker networking and deployment overrides
+compose.override.yaml
+compose.override.yml

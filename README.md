@@ -6,8 +6,25 @@ Provisionarr is a request and administration layer for an existing Sonarr and
 Radarr installation. Household users can search for movies and shows, submit
 requests, and track their status without receiving upstream API keys.
 
-The existing-stack core is in production use by the maintainer. Managed-stack
-onboarding remains a preview and keeps write orchestration disabled by default.
+I run the existing-stack core in my own household. Provisionarr also gives
+the owner a separate interface for request quotas, storage checks, download
+and import status, service health, and configuration. Household users do not
+need access to the underlying ARR applications.
+
+**Status:** No tagged release yet. The install instructions build the image
+locally from `main`. Managed-stack onboarding is a preview, with
+configuration writes disabled by default. See the [CI runs](https://github.com/ksudo-dev/provisionarr/actions)
+and [release evidence](docs/RELEASE-EVIDENCE.md).
+
+## Screenshots
+
+The screenshots use synthetic titles and accounts.
+
+| Household requests | Administrator overview |
+| --- | --- |
+| [![Household home](docs/images/home-user.png)](docs/images/home-user.png) | [![Administrator overview](docs/images/admin-overview.png)](docs/images/admin-overview.png) |
+
+[Mobile interface](docs/images/home-mobile.png) · [Season-aware search](docs/images/search-season.png)
 
 ## Feature status
 
@@ -26,15 +43,31 @@ acquire media. Provisionarr does not replace that upstream configuration.
 
 ## Quick start with Docker Compose
 
-Requirements: Git, Docker with Compose, and existing Sonarr and Radarr servers.
+Requirements: Git, Docker with Compose, and an existing Sonarr and Radarr
+installation. Run the commands on the Docker host.
 
 ```sh
-git clone https://github.com/ksudo-dev/provisionarr.git && cd provisionarr && cp .env.example .env && install -d -m 700 data
+git clone https://github.com/ksudo-dev/provisionarr.git && cd provisionarr && cp .env.example .env && chmod 600 .env && install -d -m 700 data
 ```
 
-Edit `.env` with the Sonarr and Radarr URLs and API keys. Leave the Prowlarr,
-qBittorrent, Emby, TMDB, and Trakt values empty when those integrations are not
-being tested.
+Edit `.env` with the Sonarr and Radarr URLs and API keys. Set `PUID` and
+`PGID` to the numeric IDs of the account that owns `./data` (`id -u` and
+`id -g` show them). Leave the optional integrations blank if you do not use
+them.
+
+Use URLs reachable **from the Provisionarr container**. The example service
+names `sonarr` and `radarr` work only when Provisionarr shares their Docker
+network. For an existing stack on another Compose network, use reachable
+private service addresses or attach Provisionarr to the existing network
+using a [Compose override](docs/DOCKER-NETWORKING.md). Inside the container,
+`localhost` refers to Provisionarr itself.
+
+Set `PROVISIONARR_MEDIA_ROOT` to the actual mounted media filesystem on the
+Docker host. Provisionarr reads the free space of that one path; it does not
+measure the remote ARR host or every ARR root folder. If your media is on a
+remote host, mount the correct filesystem locally before relying on storage
+holds. A missing mount can leave an ordinary directory on the host filesystem
+and give a misleading free-space result.
 
 ```sh
 docker compose up -d --build && docker compose logs provisionarr
@@ -61,8 +94,11 @@ Sonarr, Radarr, Prowlarr, or qBittorrent ports through Provisionarr.
 | TMDB | API Read Access Token | Optional discovery shelves |
 | Trakt | Application Client ID | Optional public ranking shelves |
 
-Keep credentials in `.env` or private, mounted files. Never commit them. The
-TMDB and Trakt file variables are documented in `.env.example`.
+Keep credentials in `.env` or private, mounted files. Never commit them.
+For optional TMDB and Trakt credentials, put private token files under
+`./data` (mode `600`, owned by `PUID:PGID`) and set the corresponding variables
+to container paths such as `/data/tmdb-token.txt` and `/data/trakt-client-id.txt`.
+These files must contain only the API read token or client ID, respectively.
 
 ## HTTPS and passkeys
 
@@ -114,8 +150,10 @@ Node.js 22 or newer is required.
 npm ci --ignore-scripts && npm test
 ```
 
-The test suite uses synthetic services and data. See `package.json` for the
-browser, architecture, upgrade, and public-safety checks used by the project.
+The Node.js tests use synthetic services and data. CI also runs guided-setup
+browser tests, AMD64 disposable ARR lifecycle and rollback trials, and AMD64
+and ARM64 container builds and startup checks. See `package.json` for
+additional browser and public-safety checks.
 
 ## License
 

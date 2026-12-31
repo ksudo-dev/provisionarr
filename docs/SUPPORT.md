@@ -2,14 +2,15 @@
 
 ## Supported releases
 
-I provide bug and security fixes for the latest published major release, as
-stated in its release notes. Untagged commits and unreleased versions are
-development builds.
+Provisionarr has no tagged release yet. Bug reports should identify the
+exact commit in use. Untagged commits and unreleased versions are
+development builds. After a release, I will identify
+the supported version in its release notes.
 
 ## Bug reports
 
 Open a GitHub issue for a reproducible Provisionarr defect. Include the
-Provisionarr version, host architecture, installation method, browser, redacted
+Provisionarr version and commit (`git rev-parse --short HEAD`), host architecture, installation method, browser, redacted
 logs, and the steps that reproduce the failure.
 
 Remove API keys, passwords, setup tokens, private URLs, private IP addresses,
