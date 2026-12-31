@@ -37,7 +37,7 @@ tag has been published.
 - Documented existing Docker network setup, media mount and file ownership
   requirements, and optional credential files
 - Updated the repository landing page with household and administrator screenshots
-  and identified the public beta status
+  and clarified the release status
 - I label managed-stack onboarding as preview work until clean ARM64 and
   AMD64 installation, upgrade, and rollback checks pass
 - The setup workflow reports service capability and configuration state in

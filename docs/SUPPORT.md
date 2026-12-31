@@ -2,9 +2,9 @@
 
 ## Supported releases
 
-Provisionarr is in public beta with no tagged release yet. I accept bug
-reports against the exact commit a tester is running. Untagged commits and
-unreleased versions are development builds. After a release, I will identify
+Provisionarr has no tagged release yet. Bug reports should identify the
+exact commit in use. Untagged commits and unreleased versions are
+development builds. After a release, I will identify
 the supported version in its release notes.
 
 ## Bug reports

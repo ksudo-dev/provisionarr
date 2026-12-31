@@ -4,8 +4,8 @@ I designed Provisionarr as a small, authenticated interface in front of Sonarr, 
 
 ## Supported version
 
-Provisionarr has no tagged release yet. During the public beta, report issues
-against the exact commit you are running. Once I publish a `1.x` release,
+Provisionarr has no tagged release yet. Include the exact commit you’re
+running in security reports. Once I publish a `1.x` release,
 security fixes will target the latest supported release.
 
 ## Reporting a vulnerability

@@ -11,8 +11,8 @@ the owner a separate interface for request quotas, storage checks, download
 and import status, service health, and configuration. Household users do not
 need access to the underlying ARR applications.
 
-**Status:** Public beta from `main`; no tagged release yet. The install
-instructions build the image locally. Managed-stack onboarding is a preview, with
+**Status:** No tagged release yet. The install instructions build the image
+locally from `main`. Managed-stack onboarding is a preview, with
 configuration writes disabled by default. See the [CI runs](https://github.com/ksudo-dev/provisionarr/actions)
 and [release evidence](docs/RELEASE-EVIDENCE.md).
 
