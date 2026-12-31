@@ -7,6 +7,8 @@ download while collecting a test report.
 
 1. Copy `.env.example` to `.env` and configure only Sonarr and Radarr.
 2. Create an empty, private data directory with `install -d -m 700 data`.
+   Set `PUID:PGID` to the directory owner and configure the correct media
+   mount and reachable upstream URLs as described in the [README](../README.md).
 3. Start Provisionarr with `docker compose up -d --build`.
 4. Read `data/setup-token.txt`, open `http://127.0.0.1:3000`, and create the
    owner account. Confirm that the token file disappears.

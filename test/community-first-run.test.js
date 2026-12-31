@@ -140,6 +140,9 @@ test('community first run proves core, optional integrations, persistence, and r
     PROVISIONARR_SECURE_COOKIES:'false',
     PROVISIONARR_CONFIG_ROOT:root,
     PROVISIONARR_MEDIA_ROOT:root,
+    // The fixture must not depend on the developer host having 50 GB free.
+    PROVISIONARR_MIN_FREE_GB:"1",
+    PROVISIONARR_MIN_FREE_PERCENT:"1",
     PROVISIONARR_REQUEST_LOG:path.join(root, 'requests.json'),
     PROVISIONARR_USERS_FILE:path.join(root, 'users.json'),
     PROVISIONARR_SETTINGS_FILE:path.join(root, 'settings.json'),
@@ -151,16 +154,16 @@ test('community first run proves core, optional integrations, persistence, and r
     SONARR_API_KEY:'fixture-sonarr-key',
     RADARR_URL:`http://127.0.0.1:${radarrPort}`,
     RADARR_API_KEY:'fixture-radarr-key',
-    PROWLARR_URL:`http://127.0.0.1:${prowlarrPort}`,
+    PROWLARR_URL:'',
     PROWLARR_API_KEY:'',
-    PROVISIONARR_QBIT_URL:`http://127.0.0.1:${qbitPort}`,
+    PROVISIONARR_QBIT_URL:'',
     PROVISIONARR_QBIT_USERNAME:'',
     PROVISIONARR_QBIT_PASSWORD:''
   };
   let child;
   const start = async optional => {
     child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-      env:{...commonEnv, ...(optional ? {PROWLARR_API_KEY:'fixture-prowlarr-key', PROVISIONARR_QBIT_USERNAME:'fixture-user', PROVISIONARR_QBIT_PASSWORD:'fixture-password'} : {})},
+      env:{...commonEnv, ...(optional ? {PROWLARR_URL:`http://127.0.0.1:${prowlarrPort}`, PROWLARR_API_KEY:'fixture-prowlarr-key', PROVISIONARR_QBIT_URL:`http://127.0.0.1:${qbitPort}`, PROVISIONARR_QBIT_USERNAME:'fixture-user', PROVISIONARR_QBIT_PASSWORD:'fixture-password'} : {})},
       stdio:'ignore'
     });
     await waitFor(`${base}/api/bootstrap`);
@@ -207,6 +210,12 @@ test('community first run proves core, optional integrations, persistence, and r
   assert.equal(coreOnly.body.services.find(service => service.id === 'radarr').ok, true);
   assert.equal(coreOnly.body.services.find(service => service.id === 'prowlarr').ok, false);
   assert.equal(coreOnly.body.qbittorrent.connected, false);
+  const inventory = await api(base, '/api/admin/orchestration/inventory', owner);
+  assert.equal(inventory.response.status, 200);
+  assert.equal(inventory.body.connections.find(service => service.id === 'qbittorrent').url, '');
+  const downloads = await api(base, '/api/downloads', owner);
+  assert.equal(downloads.response.status, 200);
+  assert.equal(downloads.body.connected, false);
 
   await stop();
   await Promise.all([

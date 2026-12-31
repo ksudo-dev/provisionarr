@@ -162,7 +162,7 @@ for (const service of Object.values(services)) {
   const saved=orchestrationConnectionState.services[service.id];
   if(saved){service.url=saved.url;service.key=saved.apiKey;}
 }
-let qbitConnection={url:normalizeOrchestrationUrl(QBIT_URL),username:QBIT_USERNAME,password:QBIT_PASSWORD};
+let qbitConnection={url:QBIT_URL.trim()?normalizeOrchestrationUrl(QBIT_URL):'',username:QBIT_USERNAME,password:QBIT_PASSWORD};
 if(orchestrationConnectionState.services.qbittorrent)qbitConnection={...orchestrationConnectionState.services.qbittorrent};
 
 function publicOrchestrationConnection(service) {
@@ -172,7 +172,7 @@ function publicOrchestrationConnection(service) {
 
 function publicQbittorrentConnection() {
   const saved=Boolean(orchestrationConnectionState.services.qbittorrent);
-  return {id:'qbittorrent',label:'qBittorrent',url:normalizeOrchestrationUrl(qbitConnection.url),usernameSet:Boolean(qbitConnection.username),passwordSet:Boolean(qbitConnection.password),source:saved?'saved':qbitConnection.username||qbitConnection.password?'server':'missing'};
+  return {id:'qbittorrent',label:'qBittorrent',url:qbitConnection.url,usernameSet:Boolean(qbitConnection.username),passwordSet:Boolean(qbitConnection.password),source:saved?'saved':qbitConnection.username||qbitConnection.password?'server':'missing'};
 }
 
 function publicOrchestrationConnections() { return [...API_KEY_CONNECTION_IDS.map(id=>publicOrchestrationConnection(services[id])),publicQbittorrentConnection()]; }
@@ -393,9 +393,10 @@ function qbitRequest(endpoint, method='GET', form='', connection=qbitConnection,
   });
 }
 function qbitLoginAccepted(login) { return login.status>=200&&login.status<300&&Boolean(login.cookie)&&(login.status===204||/^ok\.?$/i.test(String(login.data||'').trim())); }
-async function qbit(endpoint, method='GET', form='', retry=true) { const result=await qbitRequest(endpoint,method,form);if(result.cookie)qbitCookie=result.cookie;if(![401,403].includes(result.status)||!retry||!qbitConnection.username||!qbitConnection.password)return result;if(!qbitLoginPromise)qbitLoginPromise=qbitRequest('/api/v2/auth/login','POST',formEncode({username:qbitConnection.username,password:qbitConnection.password}),qbitConnection,'').finally(()=>{qbitLoginPromise=null});const login=await qbitLoginPromise;if(!qbitLoginAccepted(login))return result;qbitCookie=login.cookie;const retried=await qbitRequest(endpoint,method,form,qbitConnection,qbitCookie);if(retried.cookie)qbitCookie=retried.cookie;return retried; }
+async function qbit(endpoint, method='GET', form='', retry=true) { if(!qbitConnection.url)return {status:503,data:null,cookie:''}; const result=await qbitRequest(endpoint,method,form);if(result.cookie)qbitCookie=result.cookie;if(![401,403].includes(result.status)||!retry||!qbitConnection.username||!qbitConnection.password)return result;if(!qbitLoginPromise)qbitLoginPromise=qbitRequest('/api/v2/auth/login','POST',formEncode({username:qbitConnection.username,password:qbitConnection.password}),qbitConnection,'').finally(()=>{qbitLoginPromise=null});const login=await qbitLoginPromise;if(!qbitLoginAccepted(login))return result;qbitCookie=login.cookie;const retried=await qbitRequest(endpoint,method,form,qbitConnection,qbitCookie);if(retried.cookie)qbitCookie=retried.cookie;return retried; }
 
 async function qbitCompatibilitySnapshot(connection) {
+  if(!connection.url)return qBittorrentCompatibility({authenticated:false});
   let cookie='';
   let version=await qbitRequest('/api/v2/app/version','GET','',connection,cookie);
   if([401,403].includes(version.status)){

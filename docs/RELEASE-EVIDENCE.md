@@ -12,7 +12,24 @@ recorded a passing result.
 - Container image digest: `PENDING`
 - Release publication: `PENDING`
 
-## Current development snapshot
+## Production-parity development snapshot (2026-12-30 Pacific)
+
+- Commit: `bbe7a47af8b5585950aa2ebab9a479ad80860c25`
+- [CI run 52918688833](https://github.com/ksudo-dev/provisionarr/actions/runs/52918688833): all seven jobs passed.
+- Node.js suite: 316 passed, zero failed; syntax checks passed.
+- Playwright: three guided-setup browser checks passed. This run did not
+  include every browser spec in the repository.
+- Dependency audit: zero reported vulnerabilities at the time of the run.
+- AMD64 disposable ARR lifecycle and version upgrade/rollback jobs passed.
+- AMD64 and ARM64 container build and startup smoke tests passed; the ARM64
+  CI job used emulation, not a native ARM64 host.
+- The public-safety job passed, including credential and private-data checks.
+
+This is evidence for the cited commit, not for subsequent changes or a tagged
+release. No tagged release, published image digest, or independent household
+installation has been recorded here.
+
+## Historical development snapshot (September 2026)
 
 - `PASS`: JavaScript syntax checks
 - `PASS`: 79 Node.js tests

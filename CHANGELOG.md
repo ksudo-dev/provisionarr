@@ -4,8 +4,17 @@ I record notable changes to Provisionarr here.
 
 ## Unreleased
 
+The public `main` branch contains the production-parity candidate; no release
+tag has been published.
+
 ### Added
 
+- WebAuthn passkey enrollment and sign-in, with password recovery retained
+- Per-user quotas, allowance requests, notifications, and owner alerts
+- Optional TMDB discovery and Trakt rankings, owned-media filtering, title
+  details, and movie collections
+- Household appearance and tutorial settings, mobile navigation, and session
+  recovery improvements
 - Explicit existing-stack and managed-stack first-run choices
 - Separate Movie and TV sections for discovery and search results
 - Public contribution lanes and promotion rules for onboarding preview work
@@ -25,12 +34,20 @@ I record notable changes to Provisionarr here.
 
 ### Changed
 
+- Documented existing Docker network setup, media mount and file ownership
+  requirements, and optional credential files
+- Updated the repository landing page with household and administrator screenshots
+  and identified the public beta status
 - I label managed-stack onboarding as preview work until clean ARM64 and
   AMD64 installation, upgrade, and rollback checks pass
 - The setup workflow reports service capability and configuration state in
   plain language while keeping upstream credentials server-side
 - Fresh-stack onboarding treats qBittorrent as a configured download client in
   both ARR applications instead of a separate read-only check
+
+### Fixed
+
+- An empty optional qBittorrent URL no longer prevents startup
 
 ### Security
 
@@ -40,7 +57,7 @@ I record notable changes to Provisionarr here.
 - I keep secrets, private infrastructure details, and
   unverified test claims out of release documentation
 
-## 1.0.0
+## 1.0.0 development baseline (untagged)
 
 - Separate owner and household-user accounts
 - Per-user display names, notification preferences, and optional profile
