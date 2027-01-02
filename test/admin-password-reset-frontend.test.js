@@ -1,7 +1,6 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const fs=require('node:fs');
-const path=require('node:path');
+const loadFrontend = require('./fixtures/frontend');
 const vm=require('node:vm');
 
 function fixture(role='user'){
@@ -10,9 +9,8 @@ function fixture(role='user'){
   const form={elements:{newPassword:field(),confirmPassword:field()},querySelector:()=>submit,reset(){this.elements.newPassword.value='';this.elements.confirmPassword.value='';}};
   const dialog={open:false,attributes:{},setAttribute(name,value){this.attributes[name]=value;},querySelector(selector){if(selector==='form')return form;if(!elements.has(selector))elements.set(selector,{textContent:''});return elements.get(selector);},addEventListener(name,handler){listeners[name]=handler;},showModal(){this.open=true;},close(){this.open=false;listeners.close();},remove(){this.removed=true;}};
   const context=vm.createContext({document:{createElement:()=>dialog,body:{append(){dialog.appended=true;}}},$$:()=>[button],encodeURIComponent,api:async(url,options)=>{calls.push({url,body:JSON.parse(options.body),method:options.method});},showToast:text=>toasts.push(text)});
-  const source=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
-  vm.runInContext(source.slice(source.indexOf('function bindUserPasswordReset('),source.indexOf('function bindSettings(')),context);
-  context.bindUserPasswordReset([{id:'target',role,displayName:'Target <User>',username:'target'}]);
+  loadFrontend(context, ['settings']);
+  vm.runInContext('bindUserPasswordReset', context)([{id:'target',role,displayName:'Target <User>',username:'target'}]);
   return {button,dialog,form,submit,elements,calls,toasts,submitForm:()=>form.onsubmit({preventDefault(){}})};
 }
 

@@ -11,35 +11,17 @@
   <link rel="stylesheet" href="/appearance.css">
   <link rel="stylesheet" href="/request-policy.css">
   <link rel="stylesheet" href="/tutorial.css">
+  <link rel="stylesheet" href="/operations.css">
 </head>
 <body>
   <a class="skip-link" href="#page">Skip to content</a>
   <main class="app">
     <header class="topbar">
-      <a class="brand" href="#/home" aria-label="Provisionarr home"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" class="brand-mark" aria-hidden="true" focusable="false">
-
-
-  <rect x="7" y="7" width="114" height="114" rx="25" fill="none" stroke="currentColor" stroke-width="6"/>
-  <path d="M10 34h108" stroke="currentColor" stroke-width="5"/>
-  <circle cx="24" cy="21" r="5" fill="currentColor"/>
-  <circle cx="39" cy="21" r="5" fill="currentColor"/>
-  <circle cx="54" cy="21" r="5" fill="currentColor"/>
-  <rect x="18" y="45" width="92" height="64" rx="13" fill="none" stroke="currentColor" stroke-width="3"/>
-  <g transform="translate(67 72)">
-    <rect x="0" y="9" width="31" height="25" rx="6" fill="none" stroke="currentColor" stroke-width="3"/>
-    <path d="M8 14v15M13 14v15" stroke="currentColor" stroke-width="2"/>
-    <path d="m19 16 8 6-8 6z" fill="currentColor"/>
-    <path d="M35 2a13 13 0 0 0-10 18L12 33a6 6 0 1 0 8 8l13-13A13 13 0 0 0 49 12l-9 8-7-7z" fill="var(--app-text)" stroke="var(--app-bg)" stroke-width="3" stroke-linejoin="round"/>
-    <circle cx="16" cy="37" r="2.7" fill="currentColor"/>
-  </g>
-</svg>
-<span id="brand-name">Provisionarr</span></a>
+      <a class="brand" href="#/home" aria-label="Provisionarr home">
+        <img class="brand-mark" src="/brand/provisionarr-mark.svg" width="32" height="32" alt="">
+        <span id="brand-name">Provisionarr</span>
+      </a>
       <button id="mobile-menu" class="mobile-menu" type="button" aria-expanded="false" aria-controls="primary-nav">Menu</button>
-      <div class="health" aria-live="polite">
-        <i id="health-dot" aria-hidden="true"></i>
-        <span id="health-label">Checking</span>
-        <button id="account" class="icon-button" type="button">Sign in</button>
-      </div>
     </header>
     <button id="sign-out" type="button" hidden>
       <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -62,8 +44,8 @@
           <a class="nav-appearance" data-route="appearance" data-audience="all" href="#/account?appearance=1"><span aria-hidden="true">✦</span>Appearance</a>
           <div class="nav-group">
             <span class="nav-group-label">Browse</span>
-            <a data-route="home" data-audience="all" href="#/home"><span aria-hidden="true">⌂</span>Home</a>
-            <a data-route="search" data-audience="all" href="#/search"><span aria-hidden="true">⌕</span>Discover</a>
+            <a data-route="home" data-audience="all" href="#/home"><span aria-hidden="true">⌂</span>Discover</a>
+            <a data-route="search" data-audience="all" href="#/search"><span aria-hidden="true">⌕</span>Search</a>
             <a data-route="library" data-audience="all" href="#/library"><span aria-hidden="true">▣</span>Library</a>
           </div>
           <div class="nav-group">
@@ -105,6 +87,17 @@
   <script src="/request-policy.js"></script>
   <script src="/tutorial.js"></script>
   <script src="/vendor/simplewebauthn-browser.js"></script>
+  <script src="/ui/render.js"></script>
+  <script src="/ui/api.js"></script>
+  <script src="/ui/session.js"></script>
+  <script src="/ui/router.js"></script>
+  <script src="/ui/catalog.js"></script>
+  <script src="/ui/titles.js"></script>
+  <script src="/ui/household.js"></script>
+  <script src="/ui/account.js"></script>
+  <script src="/ui/admin.js"></script>
+  <script src="/ui/setup.js"></script>
+  <script src="/ui/settings.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

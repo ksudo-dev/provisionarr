@@ -1,8 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
+const loadFrontend = require('./fixtures/frontend');
 const vm = require('node:vm');
-const path = require('node:path');
 
 function frontend(status = 401, hash = '#/requests') {
   const elements = new Map(), navigations = [], requests=[];
@@ -17,19 +16,22 @@ function frontend(status = 401, hash = '#/requests') {
     history:{replaceState(_state,_title,hash){navigations.push(hash);location.hash=hash;}},
     fetch:async target=>{requests.push(target);sends++;if(status==='network')throw new TypeError('Network unavailable');return {status,ok:status===200,json:async()=>({error:'Fixture failure'}),headers:{get:()=>null}};}
   });
-  const source = fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
-  vm.runInContext(source.slice(0,source.indexOf("\n$('#account').onclick")),context);
+  loadFrontend(context);
   const run = code => vm.runInContext(code,context);
   run("bootstrap={authenticated:true,ownerAuthenticated:true,adminConfigured:true,user:{role:'owner'},csrf:'fixture'}");
   return {run,element,location,navigations,requests,get reloads(){return reloads;},get sends(){return sends;}};
 }
 
-test('owners land on the dashboard without a setup-readiness dependency',async()=>{
-  const app=frontend(200);
-  assert.equal(await app.run('ownerLandingHash()'),'#/admin');
-  assert.equal(app.sends,0);
-  app.run('bootstrap.ownerAuthenticated=false');
-  assert.equal(await app.run('ownerLandingHash()'),'#/home');
+test('ordinary and owner sign-ins open Discover unless resuming a safe internal link',async()=>{
+  for(const owner of [true, false]){
+    for(const [returnTo, expected] of [['', '#/home'], ['#/admin', '#/home'], ['https://example.com', '#/home'], ['#/requests', '#/requests']]){
+      const app=frontend(200,'#/account?'+new URLSearchParams({returnTo}));
+      app.run('loadBootstrap=async()=>{}; loadHealth=async()=>{}; bootstrap.ownerAuthenticated='+owner);
+      await app.run('finishLogin()');
+      assert.equal(app.location.hash,expected);
+      assert.equal(app.sends,0);
+    }
+  }
 });
 
 test('signing out from Account renders the sign-in form even without a hash change',async()=>{

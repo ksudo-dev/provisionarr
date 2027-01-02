@@ -136,3 +136,20 @@ test('credential management is account-scoped and removing the last passkey pres
   assert.deepEqual(service.list('bob'), []);
   assert.equal(service.state.userHandles.bob, undefined);
 });
+
+test('passkey changes preserve damaged or externally changed storage and recover after repair', async t => {
+  const {service,root}=fixture(t),user={id:'alice',username:'alice'};
+  const credential=await register(service,user,b64('alice-credential'));
+  const file=path.join(root,'passkeys.json'),original=fs.readFileSync(file,'utf8');
+  for(const replacement of ['{"private-marker":',original+'\n']) {
+    fs.writeFileSync(file,replacement);
+    assert.throws(()=>service.rename('alice',credential.recordId,'Changed'),error=>['PASSKEY_STORAGE_UNAVAILABLE','PASSKEY_STORAGE_CHANGED'].includes(error.code));
+    assert.equal(fs.readFileSync(file,'utf8'),replacement);
+    assert.equal(service.list('alice')[0].name,credential.name);
+  }
+  fs.unlinkSync(file);
+  assert.throws(()=>service.remove('alice',credential.recordId),error=>error.code==='PASSKEY_STORAGE_CHANGED');
+  assert.equal(fs.existsSync(file),false);
+  fs.writeFileSync(file,original);
+  assert.equal(service.rename('alice',credential.recordId,'Repaired').name,'Repaired');
+});

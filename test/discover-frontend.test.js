@@ -1,7 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
+const loadFrontend = require('./fixtures/frontend');
 const vm = require('node:vm');
 
 function frontend(respond = () => ({})) {
@@ -15,8 +14,7 @@ function frontend(respond = () => ({})) {
     document:{querySelector:element,querySelectorAll:()=>[]},location:{hash:'#/home'},window:{matchMedia:()=>({matches:true})},
     fetch:async url => {requests.push(url); return {ok:true,json:async()=>respond(url),headers:{get:()=>null}};}
   });
-  const source = fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
-  vm.runInContext(source.slice(0,source.indexOf("\n$('#account').onclick")),context);
+  loadFrontend(context);
   return {context,element,requests,run:code=>vm.runInContext(code,context)};
 }
 

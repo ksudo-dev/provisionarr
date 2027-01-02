@@ -6,7 +6,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 const {createTmdbDiscovery}=require('../lib/tmdb-discovery');
 const source=fs.readFileSync(path.join(__dirname,'../server.js'),'utf8');
-const code=source.slice(source.indexOf('const arrDiscoveryMetadataCache='),source.indexOf('async function categorySourcePage('));
+const code=source.slice(source.indexOf('const arrDiscoveryMetadataCache'),source.indexOf('async function categorySourcePage('));
 
 function fixture(t,{arr=()=>[],catalog={},clock=Date,onCatalog=()=>{}}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'provisionarr-arr-discovery-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

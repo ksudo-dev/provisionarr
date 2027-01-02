@@ -1,19 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
+const loadFrontend = require('./fixtures/frontend');
 const vm = require('node:vm');
 
 function upload({readError=false,decodeError=false}={}) {
   const draws=[],canvas={width:0,height:0,getContext:()=>({drawImage:(...args)=>draws.push(args)}),toDataURL:()=>'data:image/jpeg;base64,/9j/'};
-  const source=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
   const context=vm.createContext({
     Image:class {naturalWidth=800;naturalHeight=600;set src(value){queueMicrotask(()=>{if(decodeError||!value.startsWith('data:image/'))this.onerror();else this.onload();});}},
     FileReader:class {readAsDataURL(file){queueMicrotask(()=>{if(readError)this.onerror();else{this.result=`data:${file.type};base64,fixture`;this.onload();}});}},
     document:{createElement:()=>canvas},URL:{createObjectURL:()=> 'blob:blocked-by-image-policy',revokeObjectURL(){}},
   });
-  vm.runInContext(source.slice(source.indexOf('function profileImage('),source.indexOf('function renderAccount(')),context);
-  return {run:file=>context.profileImage(file),canvas,draws};
+  loadFrontend(context, ['account']);
+  return {run:file=>vm.runInContext('profileImage', context)(file),canvas,draws};
 }
 
 test('avatar upload works under the data-only local image policy and crops a small copy',async()=>{

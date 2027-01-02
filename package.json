@@ -23,10 +23,14 @@
     "test:arr": "./scripts/disposable-arr-smoke.sh",
     "test:upgrade": "./scripts/disposable-upgrade-smoke.sh",
     "screenshots:release": "node scripts/capture-release-screenshots.mjs",
-    "check": "node --check server.js && node --check public/app.js",
+    "check": "node --check server.js && node --check public/app.js && node --check public/ui/router.js",
+    "lint": "biome lint --reporter=summary .",
+    "format": "biome format --write scripts/*.cjs server.js lib/*.js public/app.js public/ui/*.js test/data-fixture.js test/fixtures/frontend.js test/navigation*.js test/access-boundaries.test.js test/persistence.test.js test/storage.test.js test/work-queue.test.js",
+    "format:check": "biome format scripts/*.cjs server.js lib/*.js public/app.js public/ui/*.js test/data-fixture.js test/fixtures/frontend.js test/navigation*.js test/access-boundaries.test.js test/persistence.test.js test/storage.test.js test/work-queue.test.js",
     "test": "node --test test/*.test.js",
+    "test:coverage": "node scripts/test-coverage.cjs",
     "test:community": "node --test test/community-first-run.test.js",
-    "test:e2e": "playwright test test/orchestration-ui.spec.js",
+    "test:e2e": "playwright test test/*-browser.spec.js test/orchestration-ui.spec.js",
     "test:e2e:qa": "playwright test test/ui.spec.js"
   },
   "dependencies": {
@@ -35,6 +39,7 @@
     "nodemailer": "10.6.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@playwright/test": "1.62.1"
   }
 }

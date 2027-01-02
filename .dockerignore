@@ -6,6 +6,7 @@ docs
 node_modules
 test
 test-results
+coverage
 playwright-report
 *.log
 *.jsonl

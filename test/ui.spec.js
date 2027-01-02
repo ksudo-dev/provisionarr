@@ -8,13 +8,13 @@ async function login(page, username, password) {
   await page.getByLabel('Password').fill(password);
   await page.locator('#login-form').getByRole('button', {name:'Sign in'}).click();
   await expect(page).toHaveURL(/#\/home$/);
-  await expect(page.locator('.welcome')).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Discover',exact:true})).toBeVisible();
 }
 
 test('login lands on Home and uses the account display name', async ({page}) => {
   await login(page, 'qauser', process.env.PROVISIONARR_QA_USER_PASSWORD);
-  await expect(page.getByText(/^Welcome, Test Usarr$/)).toBeVisible();
-  await expect(page.locator('#account')).toHaveText('Test Usarr');
+  await expect(page.locator('#toast')).toHaveText('Welcome, Test Usarr.');
+  await expect(page.locator('.topbar')).not.toContainText('Test Usarr');
 });
 
 test('owner sees simple administration and Emby library', async ({page}) => {

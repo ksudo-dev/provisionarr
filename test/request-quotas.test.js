@@ -14,6 +14,22 @@ function fixture(t) {
 const settings={userActiveRequestLimit:5,userRequestLimitHourly:2,userRequestLimit12Hours:3,userRequestLimit24Hours:4};
 const user={id:'user',role:'user'};
 
+test('a pruned request stops suppressing new work without losing charges or operation replay', t => {
+  const {store} = fixture(t);
+  const policy = policyFor(user, settings);
+  const reserve = (operationId, activeRequestIds) => store.reserve({
+    operationId, activeRequestIds, policy, userId:user.id, cost:1, identities:['movie:101']
+  });
+  const original = reserve('first', []).admission;
+  store.transition(original.id, 'accepted', {requestId:'old'});
+  assert.equal(reserve('second', ['old']).duplicate, true);
+  assert.equal(reserve('first', []).admission.id, original.id);
+  const second = reserve('second', []).admission;
+  assert.notEqual(second.id, original.id);
+  assert.equal(reserve('third', []).admission.id, second.id);
+  assert.equal(store.summary(user.id, policy).windows.hourly.used, 2);
+});
+
 test('a completed request can be requested again without erasing its rolling charge',t=>{
   const f=fixture(t),policy=policyFor(user,settings);
   const first=f.store.reserve({operationId:'original',userId:user.id,policy,cost:1,identities:['movie:101']}).admission;
@@ -80,6 +96,20 @@ test('missing ledger starts clean while unreadable, corrupt, and invalid ledgers
   assert.throws(()=>f.store.load(),error=>error.code==='QUOTA_STATE_INVALID');
   fs.rmSync(f.file);fs.mkdirSync(f.file);
   assert.throws(()=>f.store.load(),error=>error.code==='QUOTA_STATE_INVALID');
+});
+test('a previously loaded quota ledger cannot silently reset if the file disappears',t=>{
+  const f=fixture(t),policy=policyFor(user,settings);
+  f.store.reserve({operationId:'existing',userId:'user',policy,cost:1,identities:['movie:1']});
+  const original=fs.readFileSync(f.file);fs.unlinkSync(f.file);
+  assert.throws(()=>f.store.summary('user',policy),error=>error.code==='QUOTA_STATE_INVALID');
+  assert.equal(fs.existsSync(f.file),false);
+  fs.writeFileSync(f.file,original);
+  assert.equal(f.store.summary('user',policy).windows.hourly.used,1);
+});
+test('a dangling quota-ledger link is not treated as a fresh install',t=>{
+  const f=fixture(t);fs.symlinkSync(path.join(path.dirname(f.file),'missing-target'),f.file);
+  assert.throws(()=>f.store.load(),error=>error.code==='QUOTA_STATE_INVALID');
+  assert.equal(fs.lstatSync(f.file).isSymbolicLink(),true);
 });
 test('identity deduplication never exposes another users admission',t=>{
   const f=fixture(t), policy=policyFor(user,settings);

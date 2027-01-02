@@ -1,13 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
+const loadFrontend = require('./fixtures/frontend');
 const vm = require('node:vm');
 
 function frontend(respond = () => ({})) {
   const elements = new Map(),collections = new Map(),requests = [],observers = [];
   const element = selector => {
-    if (!elements.has(selector)) elements.set(selector,{innerHTML:'',textContent:'',attributes:{},getAttribute(name){return this.attributes[name]??null;},setAttribute(name,value){this.attributes[name]=value;},focus(){},classList:{toggle(){},add(){},remove(){}},dataset:{}});
+    if (!elements.has(selector)) elements.set(selector,{innerHTML:'',textContent:'',attributes:{},getAttribute(name){return this.attributes[name]??null;},setAttribute(name,value){this.attributes[name]=value;},addEventListener(){},focus(){},classList:{toggle(){},add(){},remove(){}},dataset:{}});
     return elements.get(selector);
   };
   const context = vm.createContext({URLSearchParams,Date,Set,Map,JSON,Number,String,Boolean,Array,Object,Math,console,clearTimeout,setTimeout:()=>0,
@@ -16,8 +15,7 @@ function frontend(respond = () => ({})) {
     document:{querySelector:element,querySelectorAll:selector=>collections.get(selector)||[]},location:{hash:'#/home'},window:{matchMedia:()=>({matches:true})},
     fetch:async url=>{requests.push(url);return {ok:true,json:async()=>respond(url),headers:{get:()=>null}};}
   });
-  const source=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
-  vm.runInContext(source.slice(0,source.indexOf("\n$('#account').onclick")),context);
+  loadFrontend(context);
   return {context,element,collections,requests,observers,run:code=>vm.runInContext(code,context)};
 }
 const item={title:'Fixture title',mediaType:'movie',detailPath:'#/title/movie/tmdb/1'};

@@ -85,6 +85,8 @@ test.beforeAll(async () => {
       PROVISIONARR_SECURE_COOKIES:'false',
       PROVISIONARR_CONFIG_ROOT:root,
       PROVISIONARR_MEDIA_ROOT:root,
+      PROVISIONARR_MIN_FREE_GB:'1',
+      PROVISIONARR_MIN_FREE_PERCENT:'1',
       PROVISIONARR_REQUEST_LOG:path.join(root, 'requests.json'),
       PROVISIONARR_USERS_FILE:path.join(root, 'users.json'),
       PROVISIONARR_SETTINGS_FILE:path.join(root, 'settings.json'),

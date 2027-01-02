@@ -36,7 +36,7 @@ function fixture(t,{configured=true,outage=false,tmdbOutage=false}={}) {
     mediaRefs:new Map(),MAP_LIMITS:{mediaRefs:1000},setBounded:(map,key,value)=>map.set(key,value),titleDetailPath:item=>`#/title/${item.kind}/tmdb/${item.tmdbId}`
   });
   vm.runInContext(source.slice(source.indexOf('function mediaCard(item) {'),source.indexOf('\nfunction proposalFor')),context);
-  vm.runInContext(source.slice(source.indexOf('const DISCOVERY_CATEGORIES='),source.indexOf('\nasync function discoveryOptions')),context);
+  vm.runInContext(source.slice(source.indexOf('const DISCOVERY_CATEGORIES'),source.indexOf('\nasync function discoveryOptions')),context);
   return {calls,run:(settings={})=>{context.settings={type:'series',region:'US',genre:18,provider:8,includeUpcoming:false,...settings};return vm.runInContext('collectTmdbDiscover({preferences:{}},settings)',context);}};
 }
 

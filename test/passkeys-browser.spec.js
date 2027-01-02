@@ -52,10 +52,13 @@ async function screenshot(page, name) {
 
 async function passwordLogin(page) {
   await page.goto(`${baseURL}/#/account`);
+  await page.getByRole('link', {name:'Click here for Password Login'}).click();
   await page.getByLabel('Username').fill('fixture-user');
   await page.getByLabel('Password').fill(password);
   await page.locator('#login-form').getByRole('button', {name:'Sign in'}).click();
   await expect(page).toHaveURL(/#\/home$/);
+  await expect(page.getByRole('dialog',{name:'Set up a passkey'})).toBeVisible();
+  await page.getByRole('button',{name:'Not now'}).click();
 }
 
 test.beforeAll(async () => {
@@ -76,6 +79,54 @@ test.afterAll(async () => {
   if (child?.exitCode === null) await new Promise(resolve => child.once('exit', resolve));
   if (root) fs.rmSync(root, {recursive:true, force:true});
 });
+
+test('first sign-in page has only the passkey button and a password login link', async ({page}) => {
+  await page.goto(`${baseURL}/#/account`);
+  const button=page.getByRole('button',{name:'Use a passkey'});
+  await expect(button).toBeVisible();
+  expect(await button.getAttribute('class')).toContain('request-button');
+  await expect(page.locator('#login-form')).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'A new way to sign in'})).toBeVisible();
+  await page.getByRole('link',{name:'Click here for Password Login'}).click();
+  await expect(page.getByLabel('Password')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Use a passkey'})).toBeVisible();
+});
+
+test('the first page does not open a passkey prompt without a click', async ({page}) => {
+  await page.addInitScript(() => {const original=navigator.credentials.get.bind(navigator.credentials);navigator.credentials.get=(...args)=>{window.passkeyPromptCount=(window.passkeyPromptCount||0)+1;return original(...args)};});
+  await page.goto(`${baseURL}/#/account`);
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(()=>window.passkeyPromptCount||0)).toBe(0);
+  await expect(page.getByRole('button',{name:'Use a passkey'})).toBeEnabled();
+});
+
+test('password sign-in offers passkey setup and the new passkey works', async ({page,browserName}) => {
+  test.skip(browserName!=='chromium','CDP virtual authenticators are Chromium-only.');
+  await page.addInitScript(() => {const get=navigator.credentials.get.bind(navigator.credentials),create=navigator.credentials.create.bind(navigator.credentials);navigator.credentials.get=(...args)=>{window.passkeyHadUserActivation=navigator.userActivation.isActive;return get(...args)};navigator.credentials.create=(...args)=>{window.passkeyCreationHadUserActivation=navigator.userActivation.isActive;return create(...args)};});
+  const client=await page.context().newCDPSession(page);
+  await client.send('WebAuthn.enable');await addAuthenticator(client);
+  await page.goto(`${baseURL}/#/account`);
+  await page.getByRole('link',{name:'Click here for Password Login'}).click();
+  await page.getByLabel('Username').fill('fixture-user');await page.getByLabel('Password').fill(password);
+  await page.locator('#login-form').getByRole('button',{name:'Sign in'}).click();
+  const dialog=page.getByRole('dialog',{name:'Set up a passkey'});
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button',{name:'Set up passkey'}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(()=>window.passkeyCreationHadUserActivation)).toBe(true);
+  await page.goto(`${baseURL}/#/account`);
+  const state=await (await page.request.get(baseURL+'/api/bootstrap')).json();
+  const keys=(await (await page.request.get(baseURL+'/api/passkeys')).json()).passkeys;
+  expect(keys).toHaveLength(1);
+  await page.locator('.account-actions').getByRole('button',{name:'Sign out'}).click();
+  await page.getByRole('button',{name:'Use a passkey'}).click();
+  await expect(page).toHaveURL(/#\/home$/);
+  expect(await page.evaluate(()=>window.passkeyHadUserActivation)).toBe(true);
+  const csrf=(await (await page.request.get(baseURL+'/api/bootstrap')).json()).csrf;
+  const deleted=await page.request.delete(`${baseURL}/api/passkeys/${keys[0].recordId}`,{headers:{origin:baseURL,'x-csrf-token':csrf},data:{currentPassword:password}});
+  expect(deleted.status()).toBe(200);expect(state.authenticated).toBe(true);
+});
+
 
 test('virtual authenticators cover registration, multiple credentials, rename, removal, passkey login, and password fallback', async ({page, browserName}) => {
   test.skip(browserName !== 'chromium', 'CDP virtual authenticators are Chromium-only.');
@@ -114,19 +165,21 @@ test('virtual authenticators cover registration, multiple credentials, rename, r
   await expect(page.locator('.passkey-row')).toHaveCount(1);
 
   await page.locator('.account-actions').getByRole('button', {name:'Sign out'}).click();
-  await expect(page.locator('#login-form')).toBeVisible();
+  await expect(page.locator('#passkey-login')).toBeVisible();
   await page.goto(`${baseURL}/#/account`);
   await page.getByRole('button', {name:'Use a passkey'}).click();
   await expect(page).toHaveURL(/#\/home$/);
-  await expect(page.locator('#account')).toHaveText('Fixture Passkey User');
+  await expect(page.getByRole('heading', {name:'Discover',exact:true})).toBeVisible();
+  expect((await (await page.request.get(baseURL+'/api/bootstrap')).json()).user.displayName).toBe('Fixture Passkey User');
   await restartApplication();
   await page.reload();
-  await expect(page.locator('#account')).toHaveText('Fixture Passkey User');
+  await expect(page.getByRole('heading', {name:'Discover',exact:true})).toBeVisible();
+  expect((await (await page.request.get(baseURL+'/api/bootstrap')).json()).user.displayName).toBe('Fixture Passkey User');
 
   await page.goto(`${baseURL}/#/account`);
   await page.locator('.account-actions').getByRole('button', {name:'Sign out'}).click();
-  await expect(page.locator('#login-form')).toBeVisible();
-  await expect(page.locator('#account')).toHaveText('Sign in');
+  await expect(page.locator('#passkey-login')).toBeVisible();
+  await expect(page.locator('#sign-out')).toBeHidden();
   await passwordLogin(page);
   const state = JSON.parse(fs.readFileSync(path.join(root, 'passkeys.json'), 'utf8'));
   expect(state.credentials).toHaveLength(1);
@@ -136,7 +189,7 @@ test('virtual authenticators cover registration, multiple credentials, rename, r
 test('corner sign out stays reachable, handles failures and ends the session', async ({page,browserName}) => {
   const button=page.locator('#sign-out');
   await page.goto(baseURL+'/#/account');
-  await expect(page.locator('#login-form')).toBeVisible();
+  await expect(page.locator('#passkey-login')).toBeVisible();
   await expect(button).toBeHidden();
   await passwordLogin(page);
   await expect(button).toHaveAccessibleName('Sign out');
@@ -162,11 +215,11 @@ test('corner sign out stays reachable, handles failures and ends the session', a
   await expect(page.locator('#primary-nav')).toHaveClass(/open/);
   await button.focus();
   await button.press('Enter');
-  await expect(page.locator('#login-form')).toBeVisible();
+  await expect(page.locator('#passkey-login')).toBeVisible();
   await expect(button).toBeHidden();
   expect((await (await page.request.get(baseURL+'/api/bootstrap')).json()).authenticated).toBe(false);
   await page.reload();
-  await expect(page.locator('#login-form')).toBeVisible();
+  await expect(page.locator('#passkey-login')).toBeVisible();
   await expect(button).toBeHidden();
 });
 
@@ -211,9 +264,11 @@ test('Users enrolls only the signed-in owner without a password prompt', async (
   await expect(page.locator('#account-form')).toBeVisible();
   await expect(page.locator('#passkey-add-form')).toHaveCount(0);
   await page.locator('.account-actions').getByRole('button',{name:'Sign out'}).click();
-  await expect(page.locator('#login-form')).toBeVisible();
+  await expect(page.locator('#passkey-login')).toBeVisible();
   await page.getByRole('button',{name:'Use a passkey'}).click();
-  await expect(page.locator('#account')).toHaveText('Fixture Owner');
+  await expect(page).toHaveURL(/#\/home$/);
+  await expect(page.getByRole('heading', {name:'Discover',exact:true})).toBeVisible();
+  expect((await (await page.request.get(baseURL+'/api/bootstrap')).json()).user.displayName).toBe('Fixture Owner');
 });
 
 test('passkey requests reject missing and mismatched origins even with forwarded headers', async ({request}) => {
@@ -232,13 +287,15 @@ test('cancellation and unsupported browsers explain password fallback without ch
   await page.evaluate(() => { window.SimpleWebAuthnBrowser.startAuthentication = async () => { const error = new Error('cancelled'); error.name = 'NotAllowedError'; throw error; }; });
   await page.getByRole('button', {name:'Use a passkey'}).click();
   await expect(page.locator('#toast')).toContainText('canceled');
+  await expect(page.getByRole('link', {name:'Click here for Password Login'})).toBeVisible();
+  await page.getByRole('link', {name:'Click here for Password Login'}).click();
   await expect(page.getByLabel('Password')).toBeVisible();
 
   const context = await page.context().browser().newContext();
   await context.addInitScript(() => Object.defineProperty(window, 'PublicKeyCredential', {value:undefined, configurable:true}));
   const unsupported = await context.newPage();
   await unsupported.goto(`${baseURL}/#/account`);
-  await expect(unsupported.getByText('Passkeys are not available in this browser. Use your password instead.')).toBeVisible();
+  await expect(unsupported.getByText('Passkeys are not available in this browser. Use password login instead.')).toBeVisible();
   await expect(unsupported.getByRole('button', {name:'Use a passkey'})).toBeHidden();
   await context.close();
 });
@@ -269,4 +326,24 @@ test('tampered client origin fails and consumes the registration challenge', asy
   expect(result.tampered.code).toBe('PASSKEY_REGISTRATION_FAILED');
   expect(result.replayStatus).toBe(409);
   expect(result.replay.code).toBe('PASSKEY_REGISTRATION_EXPIRED');
+});
+
+test('a registered platform passkey signs in after the primary button is clicked', async ({page,browserName}) => {
+  test.skip(browserName!=='chromium','CDP virtual authenticators are Chromium-only.');
+  const client=await page.context().newCDPSession(page);
+  await client.send('WebAuthn.enable');
+  await addAuthenticator(client);
+  await passwordLogin(page);
+  await page.goto(`${baseURL}/#/account`);
+  await page.getByLabel('Passkey name').fill('Automatic fixture');
+  await page.getByRole('button',{name:'Add passkey'}).click();
+  await expect(page.getByText('Automatic fixture',{exact:true})).toBeVisible();
+  await page.locator('.account-actions').getByRole('button',{name:'Sign out'}).click();
+  await expect(page.locator('#passkey-login')).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(page).toHaveURL(/#\/account$/);
+  await page.reload();
+  await page.getByRole('button',{name:'Use a passkey'}).click();
+  await expect(page).toHaveURL(/#\/home$/,{timeout:10000});
+  await expect(page.getByRole('heading',{name:'Discover',exact:true})).toBeVisible();
 });

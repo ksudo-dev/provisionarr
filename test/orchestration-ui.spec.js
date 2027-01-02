@@ -170,7 +170,7 @@ test('owner connects and reviews compatible ARR services without exposing keys',
   await page.getByLabel('Username').fill('owner');
   await page.getByLabel('Password').fill(password);
   await page.locator('#login-form').getByRole('button',{name:'Sign in'}).click();
-  await expect(page).toHaveURL(/#\/admin$/);
+  await expect(page).toHaveURL(/#\/home$/);
   await page.goto(`${baseURL}/#/guided-setup`);
   await expect(page.getByRole('heading',{name:'How do you want to set up Provisionarr?'})).toBeVisible();
   await page.getByRole('button',{name:/Connect an existing stack/}).click();
@@ -277,8 +277,8 @@ test('discovery and search keep movies separate from TV shows', async ({page}) =
   await page.getByLabel('Username').fill('owner');
   await page.getByLabel('Password').fill(password);
   await page.locator('#login-form').getByRole('button',{name:'Sign in'}).click();
-  await expect(page).toHaveURL(/#\/admin$/);
-  await page.goto(`${baseURL}/#/home`);
+  await expect(page).toHaveURL(/#\/home$/);
+  await expect(page.getByRole('heading',{name:'Discover',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'View Movie Alpha'})).toBeVisible();
   await expect(page.getByRole('button',{name:'View Movie Beta'})).toBeVisible();
   await expect(page.getByRole('button',{name:'View Movie Gamma'})).toBeVisible();

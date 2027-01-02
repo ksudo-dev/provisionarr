@@ -23,7 +23,10 @@ function contrastRatio(foreground,background){const rgb=value=>value.match(/\d+(
 test.beforeAll(async()=>{
   root=fs.mkdtempSync(path.join(os.tmpdir(),'provisionarr-browser-fixture-'));
   const password='browser-fixture-password';
-  fs.writeFileSync(path.join(root,'users.json'),JSON.stringify([{id:'user',username:'user',displayName:'Fixture User',role:'user',...passwordRecord(password),preferences:{}}]));
+  fs.writeFileSync(path.join(root,'users.json'), JSON.stringify([
+    {id:'owner',username:'owner',displayName:'Fixture Owner',role:'owner',...passwordRecord('fixture-owner-password'),preferences:{}},
+    {id:'user',username:'user',displayName:'Fixture User',role:'user',...passwordRecord(password),preferences:{}}
+  ]));
   const appPort=await port();baseURL=`http://127.0.0.1:${appPort}`;
   child=spawn(process.execPath,[path.join(__dirname,'..','server.js')],{env:{...process.env,PORT:String(appPort),PROVISIONARR_LISTEN_HOST:'127.0.0.1',PROVISIONARR_CONFIG_ROOT:root,PROVISIONARR_USERS_FILE:path.join(root,'users.json'),PROVISIONARR_SETTINGS_FILE:path.join(root,'settings.json'),PROVISIONARR_REQUEST_LOG:path.join(root,'requests.json'),PROVISIONARR_ADMIN_FILE:path.join(root,'admin.json'),PROVISIONARR_AUDIT_FILE:path.join(root,'audit.jsonl'),PROVISIONARR_SESSION_FILE:path.join(root,'sessions.json'),SONARR_URL:'http://127.0.0.1:65534',RADARR_URL:'http://127.0.0.1:65534',PROVISIONARR_EMBY_URL:'',PROVISIONARR_EMBY_API_KEY:''},stdio:'ignore'});
   await waitFor(`${baseURL}/api/bootstrap`);
@@ -31,12 +34,65 @@ test.beforeAll(async()=>{
 test.afterAll(async()=>{if(child?.exitCode===null)child.kill();if(child?.exitCode===null)await new Promise(resolve=>child.once('exit',resolve));if(root)fs.rmSync(root,{recursive:true,force:true});});
 
 async function login(page){await page.goto(`${baseURL}/#/account`);await page.getByLabel('Username').fill('user');await page.getByLabel('Password').fill('browser-fixture-password');await page.locator('#login-form').getByRole('button',{name:'Sign in'}).click();await expect(page).toHaveURL(/#\/home$/);}
-function fixtureRoutes(page,state){page.on('pageerror',error=>state.errors.push(`pageerror: ${error.message}`));page.on('console',message=>{if(message.type()==='error')state.errors.push(`console: ${message.text()}`);});return page.route('**/api/{discover,search,library}*',async route=>{const request=new URL(route.request().url());if(request.pathname==='/api/discover'){if(state.delay)await new Promise(resolve=>setTimeout(resolve,state.delay));if(state.error)return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Fixture discovery failed.'})});return route.fulfill({contentType:'application/json',body:JSON.stringify(discover(request.searchParams.get('type')||'movie',state.empty?'empty':'ready',state.tvGeneric===true))});}if(request.pathname==='/api/search'){const type=request.searchParams.get('type')||'movie',page=Number(request.searchParams.get('page')||1),rows=type==='series'?[item(page===2?'Fixture TV Search Next':'Fixture TV Search','series',500+page)]:[item(page===2?'Fixture Movie Search Next':'Fixture Movie Search','movie',600+page)];return route.fulfill({contentType:'application/json',body:JSON.stringify({results:rows,page,totalPages:2,hasMore:page<2})});}const type=request.searchParams.get('type')||'movie',sort=request.searchParams.get('sort')||'title',page=Number(request.searchParams.get('page')||1);return route.fulfill({contentType:'application/json',body:JSON.stringify(library(type,sort,page))});});}
+function fixtureRoutes(page,state){page.on('pageerror',error=>state.errors.push(`pageerror: ${error.message}`));page.on('console',message=>{if(message.type()==='error')state.errors.push(`console: ${message.text()}`);});return page.route('**/api/{discover,search,library}*',async route=>{const request=new URL(route.request().url());if(request.pathname==='/api/discover'){if(state.ready)await state.ready;if(state.error)return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Fixture discovery failed.'})});return route.fulfill({contentType:'application/json',body:JSON.stringify(discover(request.searchParams.get('type')||'movie',state.empty?'empty':'ready',state.tvGeneric===true))});}if(request.pathname==='/api/search'){const type=request.searchParams.get('type')||'movie',page=Number(request.searchParams.get('page')||1),rows=type==='series'?[item(page===2?'Fixture TV Search Next':'Fixture TV Search','series',500+page)]:[item(page===2?'Fixture Movie Search Next':'Fixture Movie Search','movie',600+page)];return route.fulfill({contentType:'application/json',body:JSON.stringify({results:rows,page,totalPages:2,hasMore:page<2})});}const type=request.searchParams.get('type')||'movie',sort=request.searchParams.get('sort')||'title',page=Number(request.searchParams.get('page')||1);return route.fulfill({contentType:'application/json',body:JSON.stringify(library(type,sort,page))});});}
+
+test('owners land on Discover with a single search and a palette-independent header icon', async ({page}) => {
+  const state = {errors: []};
+  await fixtureRoutes(page, state);
+  await page.route('**/api/health', route => route.fulfill({json: {needsAttention: true, alerts: []}}));
+  await page.goto(baseURL);
+  await page.getByLabel('Username').fill('owner');
+  await page.getByLabel('Password').fill('fixture-owner-password');
+  await page.locator('#login-form button').click();
+  await expect(page).toHaveURL(/#\/home$/);
+  await expect(page.getByRole('heading', {name: 'Discover', exact: true})).toBeVisible();
+  await expect(page.locator('.topbar')).not.toContainText(/Fixture Owner|Needs attention/i);
+  await expect(page.getByRole('searchbox')).toHaveCount(1);
+  await expect(page.locator('#search-tools')).toBeHidden();
+  await expect(page.locator('#mobile-menu')).toHaveAccessibleName(/current section Discover/);
+  const mark = page.locator('.brand-mark');
+  await expect(mark).toHaveAttribute('src', '/brand/provisionarr-mark.svg');
+  await mark.evaluate(image => image.decode());
+  const palettes = await page.evaluate(() => ProvisionarrAppearance.PALETTES.map(entry => entry.id));
+  for (const theme of palettes) {
+    await page.evaluate(theme => ProvisionarrAppearance.apply({...ProvisionarrAppearance.read(), theme}), theme);
+    await expect(mark).toBeVisible();
+    await expect(mark).toHaveCSS('filter', 'none');
+    await expect(mark).toHaveAttribute('src', '/brand/provisionarr-mark.svg');
+  }
+  await page.getByRole('searchbox').fill('Fixture');
+  await page.getByRole('searchbox').press('Enter');
+  await expect(page).toHaveURL(/#\/search\?query=Fixture$/);
+  await expect(page.getByRole('searchbox')).toHaveCount(1);
+  await page.locator('#mobile-menu').click();
+  await page.getByRole('link', {name: 'Account', exact: true}).click();
+  await expect(page.getByRole('heading', {name: 'Fixture Owner', exact: true})).toBeVisible();
+  await expect(page.locator('#global-search')).toBeVisible();
+  expect(state.errors).toEqual([]);
+});
+
+test('the mobile walkthrough keeps one usable search while it is open', async ({page}) => {
+  const state = {errors: []};
+  await fixtureRoutes(page, state);
+  await page.setViewportSize({width: 320, height: 650});
+  await login(page);
+  await expect(page.locator('#query')).toBeVisible();
+  await expect(page.getByRole('searchbox')).toHaveCount(1);
+  await page.locator('#tutorial-start').click();
+  await expect(page.locator('#global-query')).toBeFocused();
+  await expect(page.getByRole('searchbox')).toHaveCount(1);
+  await page.locator('#tutorial-exit').click();
+  await expect(page.locator('#query')).toBeVisible();
+  await expect(page.getByRole('searchbox')).toHaveCount(1);
+  await expect(page.locator('#sign-out')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  expect(state.errors).toEqual([]);
+});
 
 test('fixture catalog desktop navigation covers discovery, search, Library, sorting, paging, Back, and refresh',async({page})=>{
   const state={errors:[],tvGeneric:true};await fixtureRoutes(page,state);await page.setViewportSize({width:1440,height:1000});await login(page);
   await expect(page.locator('#catalog-context')).toHaveValue('movie');await expect(page.getByRole('button',{name:'View Synthetic Movie Fresh'})).toBeVisible();await expect(page.getByText('Owned Movie',{exact:true})).toHaveCount(0);await screenshot(page,'desktop-discovery-movies.png');
-  await page.locator('#catalog-context').selectOption('series');await expect(page).toHaveURL(/#\/home\?type=series$/);await expect(page.getByText(/Generic TV catalog data from TVmaze.*Synthetic fixture content/)).toBeVisible();await expect(page.getByText('Synthetic Generic TV Fixture With A Deliberately Long Wrapped Title')).toBeVisible();await expect(page.getByText('Trending now')).toHaveCount(0);await expect(page.getByText('Synthetic Movie Fresh',{exact:true})).toHaveCount(0);await screenshot(page,'desktop-generic-tv-unowned-fixture.png');
+  await page.locator('#catalog-context').selectOption('series');await expect(page).toHaveURL(/#\/home\?type=series&region=US$/);await expect(page.getByText(/Generic TV catalog data from TVmaze.*Synthetic fixture content/)).toBeVisible();await expect(page.getByText('Synthetic Generic TV Fixture With A Deliberately Long Wrapped Title')).toBeVisible();await expect(page.getByRole('heading',{name:/Trending/})).toHaveCount(0);await expect(page.getByText('Synthetic Movie Fresh',{exact:true})).toHaveCount(0);await screenshot(page,'desktop-generic-tv-unowned-fixture.png');
   await page.goBack();await expect(page).toHaveURL(/#\/home$/);await expect(page.getByRole('button',{name:'View Synthetic Movie Fresh'})).toBeVisible();await page.reload();await expect(page.getByRole('button',{name:'View Synthetic Movie Fresh'})).toBeVisible();
   await page.goto(`${baseURL}/#/search?query=fixture&type=movie`);await expect(page.locator('#catalog-context')).toHaveValue('movie');await expect(page.getByRole('button',{name:'View Fixture Movie Search'})).toBeVisible();await page.locator('#catalog-context').selectOption('series');await expect(page).toHaveURL(/type=series/);await expect(page.getByRole('button',{name:'View Fixture TV Search'})).toBeVisible();await page.getByRole('link',{name:'Next'}).click();await expect(page.getByRole('button',{name:'View Fixture TV Search Next'})).toBeVisible();await page.goBack();await expect(page.getByRole('button',{name:'View Fixture TV Search'})).toBeVisible();
   await page.goto(`${baseURL}/#/library?type=movie&sort=title`);await expect(page.getByRole('button',{name:'View Synthetic Library Alpha With An Intentionally Long Two Line Movie Title'})).toBeVisible();await page.locator('#catalog-sort').selectOption('rating');await expect(page).toHaveURL(/sort=rating/);await expect(page.getByRole('button',{name:'View Synthetic Library Delta'})).toBeVisible();await expect(page.getByText('Rating 9.1')).toBeVisible();await page.getByRole('link',{name:'Next'}).click();await expect(page).toHaveURL(/page=2/);const unrated=page.getByRole('button',{name:'View Synthetic Library Unrated Long Form Film'});await expect(unrated).toBeVisible();await expect(unrated.locator('p')).not.toContainText('Rating');await screenshot(page,'desktop-library-pagination.png');
@@ -58,13 +114,24 @@ test('Discover shelves hide scrollbars while wheel, keyboard, and arrow controls
 });
 
 test('fixture catalog reports loading, typed empty, and error states',async({page})=>{
-  const state={errors:[],delay:400};await fixtureRoutes(page,state);await login(page);await expect(page.getByText('Loading recommendations…')).toBeVisible();await expect(page.getByRole('button',{name:'View Synthetic Movie Fresh'})).toBeVisible();state.delay=0;state.empty=true;
-  await page.goto(`${baseURL}/#/home?type=movie`);await screenshot(page,'desktop-discovery-empty.png');await expect(page.locator('.catalog-state strong')).toHaveText('No new movies right now.');await page.goto(`${baseURL}/#/home?type=series`);await expect(page.getByText('TV shows recommendations are unavailable.')).toBeVisible();state.empty=false;state.error=true;
+  const {promise,resolve}=Promise.withResolvers();
+  const state={errors:[],ready:promise};
+  await fixtureRoutes(page,state);
+  await login(page);
+  try {
+    await expect(page.locator('#discover-catalog[aria-busy="true"]').getByRole('status')).toBeVisible();
+  } finally {
+    resolve();
+  }
+  await expect(page.getByRole('button',{name:'View Synthetic Movie Fresh'})).toBeVisible();
+  await expect(page.locator('#discover-catalog')).toHaveAttribute('aria-busy','false');
+  state.empty=true;
+  await page.goto(`${baseURL}/#/home?type=movie`);await screenshot(page,'desktop-discovery-empty.png');await expect(page.locator('.catalog-state strong')).toHaveText('No titles match these filters.');await expect(page.locator('.catalog-state span')).toHaveText('No new movies right now.');await page.goto(`${baseURL}/#/home?type=series`);await expect(page.getByText('TV discovery is unavailable.')).toBeVisible();state.empty=false;state.error=true;
   await page.goto(`${baseURL}/#/home?type=movie`);await expect(page.getByText('Fixture discovery failed.')).toBeVisible();await screenshot(page,'desktop-discovery-error.png');expect(state.errors).toEqual(['console: Failed to load resource: the server responded with a status of 503 (Service Unavailable)']);
 });
 
 test('fixture catalog narrow layout keeps Library type context through sorting, paging, Back, and refresh',async({page})=>{
-  const state={errors:[]};await fixtureRoutes(page,state);await page.setViewportSize({width:390,height:844});await login(page);await expect(page.locator('#catalog-context')).toBeVisible();const box=await page.locator('#catalog-context').boundingBox();expect(box.height).toBeGreaterThanOrEqual(44);await page.locator('#catalog-context').selectOption('series');await expect(page).toHaveURL(/#\/home\?type=series$/);await expect(page.getByText('TV shows recommendations are unavailable.')).toBeVisible();await expect(page.getByText(/synthetic fixture/i)).toBeVisible();await screenshot(page,'mobile-tv-discovery-390x844-fixture.png');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
-  await page.locator('#catalog-context').selectOption('library');await expect(page).toHaveURL(/#\/library\?type=series/);await expect(page.locator('#catalog-context')).toHaveValue('series');await expect(page.locator('#catalog-sort')).toBeVisible();await page.locator('#catalog-sort').selectOption('rating');await expect(page).toHaveURL(/type=series&sort=rating/);const tvCard=page.getByRole('button',{name:'View Synthetic Library TV Premiere With A Long Two Line Series Title'});await expect(tvCard).toBeVisible();await expect(page.getByText('Rating 9.3')).toBeVisible();await expect(page.getByText('Synthetic fixture').first()).toBeVisible();await screenshot(page,'mobile-library-tv-rating-pagination-390x844-synthetic.png');const menu=page.locator('#mobile-menu');await expect(menu).toHaveText(/Menu · Library/);expect((await menu.boundingBox()).height).toBeGreaterThanOrEqual(44);const [titleBox,metaBox,cardBox,titleStyle,metaStyle]=await Promise.all([tvCard.locator('h3').boundingBox(),tvCard.locator('p').boundingBox(),tvCard.boundingBox(),tvCard.locator('h3').evaluate(node=>getComputedStyle(node).color+'|'+getComputedStyle(node).fontSize+'|'+getComputedStyle(node).webkitLineClamp),tvCard.locator('p').evaluate(node=>getComputedStyle(node).color+'|'+getComputedStyle(node).fontSize)]);expect(titleBox.y+titleBox.height).toBeLessThanOrEqual(metaBox.y+1);expect(metaBox.y+metaBox.height).toBeLessThan(cardBox.y+cardBox.height-4);const [titleColor,titleSize,titleLines]=titleStyle.split('|'),[metaColor,metaSize]=metaStyle.split('|');expect(Number.parseFloat(titleSize)).toBeGreaterThanOrEqual(15);expect(Number.parseFloat(metaSize)).toBeGreaterThanOrEqual(12);expect(titleLines).toBe('2');expect(contrastRatio(titleColor,'rgb(7, 16, 23)')).toBeGreaterThanOrEqual(4.5);expect(contrastRatio(metaColor,'rgb(7, 16, 23)')).toBeGreaterThanOrEqual(4.5);await expect(page.getByText('Synthetic Generic TV Fixture With A Deliberately Long Wrapped Title')).toHaveCount(0);await expect(page.getByText('In library').first()).toBeVisible();
+  const state={errors:[]};await fixtureRoutes(page,state);await page.setViewportSize({width:390,height:844});await login(page);await expect(page.locator('#catalog-context')).toBeVisible();const box=await page.locator('#catalog-context').boundingBox();expect(box.height).toBeGreaterThanOrEqual(44);await page.locator('#catalog-context').selectOption('series');await expect(page).toHaveURL(/#\/home\?type=series&region=US$/);await expect(page.getByText('TV discovery is unavailable.')).toBeVisible();await expect(page.getByText(/synthetic fixture/i)).toBeVisible();await screenshot(page,'mobile-tv-discovery-390x844-fixture.png');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
+  await page.locator('#mobile-menu').click();await page.getByRole('link',{name:'Library',exact:true}).click();await expect(page).toHaveURL(/#\/library$/);await expect(page.locator('#catalog-sort')).toBeVisible();await page.locator('#catalog-context').selectOption('series');await expect(page).toHaveURL(/#\/library\?type=series/);await expect(page.locator('#catalog-context')).toHaveValue('series');await expect(page.locator('#catalog-sort')).toBeVisible();await page.locator('#catalog-sort').selectOption('rating');await expect(page).toHaveURL(/type=series&sort=rating/);const tvCard=page.getByRole('button',{name:'View Synthetic Library TV Premiere With A Long Two Line Series Title'});await expect(tvCard).toBeVisible();await expect(page.getByText('Rating 9.3')).toBeVisible();await expect(page.getByText('Synthetic fixture').first()).toBeVisible();await screenshot(page,'mobile-library-tv-rating-pagination-390x844-synthetic.png');const menu=page.locator('#mobile-menu');await expect(menu).toHaveText('Menu');await expect(menu).toHaveAccessibleName(/Open navigation menu; current section .*Library/);expect((await menu.boundingBox()).height).toBeGreaterThanOrEqual(44);const [titleBox,metaBox,cardBox,titleStyle,metaStyle]=await Promise.all([tvCard.locator('h3').boundingBox(),tvCard.locator('p').boundingBox(),tvCard.boundingBox(),tvCard.locator('h3').evaluate(node=>getComputedStyle(node).color+'|'+getComputedStyle(node).fontSize+'|'+getComputedStyle(node).webkitLineClamp),tvCard.locator('p').evaluate(node=>getComputedStyle(node).color+'|'+getComputedStyle(node).fontSize)]);expect(titleBox.y+titleBox.height).toBeLessThanOrEqual(metaBox.y+1);expect(metaBox.y+metaBox.height).toBeLessThan(cardBox.y+cardBox.height-4);const [titleColor,titleSize,titleLines]=titleStyle.split('|'),[metaColor,metaSize]=metaStyle.split('|');expect(Number.parseFloat(titleSize)).toBeGreaterThanOrEqual(15);expect(Number.parseFloat(metaSize)).toBeGreaterThanOrEqual(12);expect(titleLines).toBe('2');expect(contrastRatio(titleColor,'rgb(7, 16, 23)')).toBeGreaterThanOrEqual(4.5);expect(contrastRatio(metaColor,'rgb(7, 16, 23)')).toBeGreaterThanOrEqual(4.5);await expect(page.getByText('Synthetic Generic TV Fixture With A Deliberately Long Wrapped Title')).toHaveCount(0);await expect(page.getByText('In library').first()).toBeVisible();
   await page.locator('#catalog-context').selectOption('movie');await expect(page).toHaveURL(/#\/library\?type=movie/);await expect(page.locator('#catalog-context')).toHaveValue('movie');await expect(page.getByRole('button',{name:'View Synthetic Library Delta'})).toBeVisible();await expect(page.getByText('Synthetic Movie Fresh',{exact:true})).toHaveCount(0);await page.locator('#catalog-sort').selectOption('rating');await expect(page).toHaveURL(/type=movie&sort=rating/);await expect(page.getByRole('link',{name:'Next'})).toBeVisible();await screenshot(page,'mobile-library-type-sort-pagination-390x844-fixture.png');expect((await page.locator('#catalog-sort').boundingBox()).height).toBeGreaterThanOrEqual(44);await page.getByRole('link',{name:'Next'}).click();await expect(page).toHaveURL(/type=movie&sort=rating&page=2/);await expect(page.getByRole('button',{name:'View Synthetic Library Unrated Long Form Film'})).toBeVisible();await page.goBack();await expect(page.locator('#catalog-context')).toHaveValue('movie');await expect(page.locator('#catalog-sort')).toHaveValue('rating');await page.reload();await expect(page.locator('#catalog-context')).toHaveValue('movie');await expect(page.locator('#catalog-sort')).toHaveValue('rating');expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);expect(state.errors).toEqual([]);
 });

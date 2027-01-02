@@ -1,13 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
+const loadFrontend = require('./fixtures/frontend');
 const vm = require('node:vm');
 
 function frontend(respond = () => ({})) {
   const elements = new Map();
   const element = selector => {
-    if (!elements.has(selector)) elements.set(selector,{innerHTML:'',textContent:'',attributes:{},getAttribute(name){return this.attributes[name]??null;},setAttribute(name,value){this.attributes[name]=value;},focus(){},showModal(){},close(){},classList:{toggle(){},add(){},remove(){}},value:'',dataset:{}});
+    if (!elements.has(selector)) elements.set(selector,{innerHTML:'',textContent:'',attributes:{},getAttribute(name){return this.attributes[name]??null;},setAttribute(name,value){this.attributes[name]=value;},addEventListener(){},focus(){},showModal(){},close(){},classList:{toggle(){},add(){},remove(){}},value:'',dataset:{}});
     return elements.get(selector);
   };
   const requests = [], calls = [];
@@ -16,8 +15,7 @@ function frontend(respond = () => ({})) {
     document:{querySelector:element,querySelectorAll:()=>[]},location:{hash:'#/home'},window:{matchMedia:()=>({matches:true})},
     fetch:async (url,options) => {requests.push(url);calls.push({url,options});return {ok:true,json:async()=>respond(url,options),headers:{get:()=>null}};}
   });
-  const source = fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
-  vm.runInContext(source.slice(0,source.indexOf("\n$('#account').onclick")),context);
+  loadFrontend(context);
   return {context,element,requests,calls,run:code=>vm.runInContext(code,context)};
 }
 const item = {title:'Fixture title',mediaType:'movie',detailPath:'#/title/movie/tmdb/42',overview:'Fixture synopsis',year:2026,genres:['Drama'],mediaRef:'fixture-ref',requestable:true};

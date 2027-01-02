@@ -1,14 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
-
-const source=fs.readFileSync(path.join(__dirname,'..','server.js'),'utf8');
-const healthSource=source.slice(source.indexOf('async function collectHealth()'),source.indexOf('function auditEntries('));
+const {createHealth}=require('../lib/health');
 const services={sonarr:{id:'sonarr',label:'TV',type:'series'},radarr:{id:'radarr',label:'Movies',type:'movie'},prowlarr:{id:'prowlarr',label:'Prowlarr',system:'/api/v1/system/status',health:'/api/v1/health'}};
 
-function harness(api){const context=vm.createContext({api,services,diskStatus:()=>({low:false}),Date});vm.runInContext(healthSource,context);return context;}
+function harness(api){return createHealth({api,services,diskStatus:async()=>({low:false})});}
 
 test('health starts independent service reads together and shares a pending page refresh',async()=>{
   const calls=[];

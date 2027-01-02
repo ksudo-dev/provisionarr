@@ -22,7 +22,7 @@ async function fixture(t, options = {}) {
       const rows=(url.searchParams.has('Ids')?owned.filter(item=>item.Id===url.searchParams.get('Ids')):owned).map(item=>{const row={...item};if(options.requireMetadataFields)for(const field of ['ProductionYear','PremiereDate','CommunityRating'])if(!String(url.searchParams.get('Fields')).split(',').includes(field))delete row[field];return row;});
       return send({Items:rows,TotalRecordCount:rows.length});
     }
-    if(url.pathname==='/Items/actor-1/Images/Primary'){res.setHeader('content-type','image/jpeg');return res.end(Buffer.from([0xff,0xd8,0xff,0xd9]));}
+    if(url.pathname==='/Items/actor-1/Images/Primary'){res.setHeader('content-type',options.imageType||'image/jpeg');return res.end(options.imageBody||Buffer.from([0xff,0xd8,0xff,0xd9]));}
     if(url.pathname==='/Shows/series-1/Seasons')return send({Items:[{Id:'season-0',IndexNumber:0,Name:'Specials',ChildCount:1},{Id:'season-1',IndexNumber:1,Name:'Season One',ChildCount:2}],TotalRecordCount:2});
     if(url.pathname==='/Shows/series-1/Episodes'){
       const all=options.episodes||episodes,start=Number(url.searchParams.get('StartIndex'))||0;return send({Items:all.slice(start,start+250),TotalRecordCount:all.length});
@@ -62,6 +62,18 @@ test('Emby cast images use the authenticated person image proxy and explicit met
   assert.equal((await fetch(`${f.base}${result.item.cast[0].profile}`)).status,401);
   const image=await f.get(result.item.cast[0].profile);assert.equal(image.status,200);assert.equal(image.headers.get('content-type'),'image/jpeg');assert.equal((await image.arrayBuffer()).byteLength,4);
   assert.doesNotMatch(JSON.stringify(result),/image-tag|fixture-key|UserData/);
+});
+
+test('Emby image proxy rejects HTML and serves raster data with a safe derived type',async t=>{
+  const bad=await fixture(t,{imageType:'image/jpeg',imageBody:Buffer.from('<script>alert(1)</script>')});
+  const rejected=await bad.get('/api/images/emby/actor-1');assert.equal(rejected.status,502);assert.doesNotMatch(await rejected.text(),/<script>/);
+  const png=Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
+  const good=await fixture(t,{imageType:'text/html',imageBody:png});
+  const image=await good.get('/api/images/emby/actor-1');assert.equal(image.status,200);assert.equal(image.headers.get('content-type'),'image/png');assert.equal(image.headers.get('x-content-type-options'),'nosniff');assert.match(image.headers.get('content-security-policy'),/sandbox/);assert.deepEqual(Buffer.from(await image.arrayBuffer()),png);
+  for(const [body,type] of [[Buffer.from('GIF89a'),'image/gif'],[Buffer.from('RIFF0000WEBP'),'image/webp'],[Buffer.from('<svg onload="alert(1)"></svg>'),null]]){
+    const sample=await fixture(t,{imageBody:body});const response=await sample.get('/api/images/emby/actor-1');
+    assert.equal(response.status,type?200:502);if(type)assert.equal(response.headers.get('content-type'),type);
+  }
 });
 
 test('missing cast pictures use only exact title IDs and unique full-name matches without changing Emby credits',async t=>{

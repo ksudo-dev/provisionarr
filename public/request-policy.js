@@ -183,7 +183,10 @@
         feedback.textContent = decision === 'approve' ? 'Applying allowance…' : 'Denying allowance…';
         try {
           const result = await api(`/api/admin/allowance-requests/${encodeURIComponent(row.dataset.allowanceId)}/decision`, {method:'POST', body:JSON.stringify(payload)});
-          feedback.textContent = result.dispatch?.message || `Allowance ${decision === 'approve' ? 'approved' : 'denied'}.`;
+          const outcome = result.allowanceRequest.state.replaceAll('_', ' ');
+          feedback.textContent = result.dispatch?.attempted && result.dispatch.message
+            ? result.dispatch.message
+            : `Allowance ${outcome}.`;
           showToast?.(feedback.textContent);
           await onChanged?.();
         } catch (error) {

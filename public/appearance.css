@@ -16,8 +16,7 @@ body{background:var(--app-bg);color:var(--app-text)}
 .app{max-width:1480px;padding:18px 32px 32px}
 .topbar{position:sticky;top:0;z-index:30;background:var(--app-bg);height:58px;border-bottom:1px solid var(--app-line);gap:18px}
 .mobile-menu{display:inline-flex;align-items:center;justify-content:center;min-width:64px;border-color:var(--app-line);background:var(--app-surface);color:var(--app-text)}
-.brand{color:var(--app-accent);letter-spacing:-.06em}.brand-mark{width:32px;height:32px;display:block;flex:0 0 auto;filter:drop-shadow(0 4px 12px color-mix(in srgb,var(--app-accent) 24%,transparent))}
-.health{color:var(--app-text)}.icon-button{color:var(--app-muted)}
+.brand{color:var(--app-accent);letter-spacing:-.06em}.brand-mark{width:32px;height:32px;display:block;flex:0 0 auto}
 .app-shell{display:grid;grid-template-columns:224px minmax(0,1fr);gap:34px;align-items:start}
 .sidebar{position:sticky;top:76px;min-width:0;padding-top:22px;max-height:calc(100dvh - 94px);overflow:auto}
 .nav-backdrop{display:none}
@@ -83,7 +82,7 @@ footer{border-top-color:var(--app-line)}
 
 @media(max-width:1100px){
   .app{padding:12px 16px 28px}
-  .topbar{position:sticky;top:0;z-index:30;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,84px);height:66px;min-height:66px;gap:8px;padding:8px 0;background:var(--app-bg)}
+  .topbar{position:sticky;top:0;z-index:30;display:grid;grid-template-columns:minmax(0,1fr) auto;height:66px;min-height:66px;gap:8px;padding:8px 0;background:var(--app-bg)}
   .brand{min-width:0;gap:7px;font-size:1.05rem}
   #brand-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .brand-mark{width:26px;height:26px}
@@ -95,9 +94,6 @@ footer{border-top-color:var(--app-line)}
   #primary-nav{display:grid;gap:22px}
   #primary-nav a{min-height:44px}
   .mobile-menu{display:block;margin-left:auto;border-color:var(--app-line);background:var(--app-surface);color:var(--app-text)}
-  .health{order:3;margin-left:0;max-width:100%;min-width:0;gap:5px}
-  .health span{display:none}
-  .health .icon-button{display:block;margin-left:0;max-width:100%;min-width:0;min-height:44px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .settings-group,.form-grid,.form-grid label,.user-row{min-width:0}
   .settings-nav{scroll-margin-top:78px}
   .settings-group{scroll-margin-top:78px}

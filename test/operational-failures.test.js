@@ -67,8 +67,8 @@ async function startFixture(t, extraEnv = {}, initialSettings = null) {
     base,
     root,
     cookie: value => ({cookie:value}),
-    restart: async () => {
-      child.kill();
+    restart: async signal => {
+      child.kill(signal);
       await new Promise(resolve => child.once('exit', resolve));
       child = start();
       await waitFor(`${base}/api/bootstrap`);
@@ -543,6 +543,179 @@ test('allowance requests deduplicate, notify once, and dispatch one linked movie
   const replay=await decide();assert.equal(replay.status,200);assert.equal((await replay.json()).dispatch.attempted,false);assert.equal(mutations,1);
   const quota=await (await fetch(`${fixture.base}/api/quota`,{headers:{cookie:user.cookie}})).json();assert.equal(quota.usage.windows.hourly.used,0);assert.equal(quota.usage.windows.hourly.grantCovered,1);
 });
+
+async function recoveryFixture(t, respond) {
+  const writes = [];
+  const upstream = require('node:http').createServer((req, res) => {
+    const route = new URL(req.url, 'http://fixture').pathname;
+    if (req.method !== 'GET') writes.push([req.method, route]);
+    const send = (value, status = 200) => {
+      res.writeHead(status, {'content-type':'application/json'});
+      res.end(JSON.stringify(value));
+    };
+    if (route === '/api/v3/rootfolder') return send([{path:'/fixture'}]);
+    if (route === '/api/v3/qualityprofile') return send([{id:1, name:'Any'}]);
+    if (route === '/api/v3/queue') return send({records:[]});
+    respond(route, req.method, send);
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => upstream.close());
+  const url = 'http://127.0.0.1:' + upstream.address().port;
+  const f = await startFixture(t, {SONARR_URL:url, RADARR_URL:url}, {pauseRequestsWhenStorageLow:false});
+  const owner = await login(f.base, 'owner');
+  const headers = {cookie:owner.cookie, 'x-csrf-token':owner.csrf, 'content-type':'application/json'};
+  const get = async route => (await fetch(f.base + route, {headers})).json();
+  const post = (route, body = {}) => fetch(f.base + route, {method:'POST', headers, body:JSON.stringify(body)});
+  const read = name => JSON.parse(fs.readFileSync(path.join(f.root, name)));
+  return {...f, writes, get, post, ledger:() => read('request-quotas.json'), history:() => read('requests.json')};
+}
+
+test('startup recovers only provable admissions, refunds once, and never resends work', async t => {
+  const f = await recoveryFixture(t, (route, method, send) => send({}, 503));
+  const at = new Date().toISOString();
+  const admissions = ['reserved', 'dispatching', 'uncertain', 'dispatching'].map((state, index) => ({
+    id:'id-' + index, operationId:'op-' + index, userId:'user', requestId:'r-' + index,
+    cost:1, identities:['movie:' + (index + 1)], state, reservedAt:at,
+    metadata:{service:'radarr', tmdbId:index + 1}
+  }));
+  Object.assign(admissions[0], {grantId:'g', grantUnits:1});
+  const grant = {id:'g', userId:'user', totalItems:1, remainingItems:0, consumedItems:1, windows:['hourly'], revision:1};
+  fs.writeFileSync(path.join(f.root, 'request-quotas.json'), JSON.stringify({
+    version:1, trackingStartedAt:at, admissions, grants:[grant], allowanceRequests:[]
+  }));
+  const saved = {id:'r-3', title:'Saved', createdAt:at, status:'accepted', requestedBy:'user', service:'Movies', tmdbId:4, arrId:140};
+  fs.writeFileSync(path.join(f.root, 'requests.json'), JSON.stringify([saved, {...saved, id:'r-1', tmdbId:77}]));
+  for (const signal of ['SIGKILL', 'SIGTERM']) {
+    await f.restart(signal);
+    assert.deepEqual(f.ledger().admissions.map(row => row.state), ['released', 'uncertain', 'uncertain', 'accepted']);
+    assert.equal(f.ledger().admissions[3].arrId, 140);
+    assert.equal(f.ledger().grants[0].remainingItems, 1);
+    assert.equal(f.ledger().grants[0].revision, 2);
+    assert.equal(f.history().length, 2);
+    assert.equal((await f.get('/api/admin/quota/admissions')).admissions.length, 2);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test('legacy crash between history and ledger writes reuses the unique matching history row', async t => {
+  const f = await recoveryFixture(t, (route, method, send) => send([{tmdbId:707,id:500}]));
+  const at = new Date().toISOString();
+  const saved = {id:'legacy', title:'Legacy', createdAt:at, status:'accepted', requestedBy:'user',
+    service:'Movies', tmdbId:707, arrId:500};
+  const admission = {id:'prior', state:'dispatching', userId:'user', operationId:'preupgrade',
+    requestId:null, identities:['movie:707'], cost:1, reservedAt:at,
+    metadata:{service:'radarr', tmdbId:707, title:'Legacy'}};
+  fs.writeFileSync(path.join(f.root, 'requests.json'), JSON.stringify([saved]));
+  fs.writeFileSync(path.join(f.root, 'request-quotas.json'), JSON.stringify({
+    version:1, trackingStartedAt:at, admissions:[admission], grants:[], allowanceRequests:[]
+  }));
+  await f.restart();
+  const recovery = await f.post('/api/admin/quota/admissions/prior/reconcile');
+  assert.equal((await recovery.json()).state, 'accepted');
+  assert.equal(f.ledger().admissions[0].requestId, saved.id);
+  assert.deepEqual(f.history(), [saved]);
+  assert.deepEqual(f.writes, []);
+});
+
+test('interrupted approval can be retried and replaces its pending row exactly once', async t => {
+  const f = await recoveryFixture(t, (route, method, send) => {
+    if (route === '/api/v3/movie' && method === 'POST') return send({id:200}, 201);
+    send([]);
+  });
+  const at = new Date().toISOString();
+  const item = {title:'Retry Movie', kind:'movie', tmdbId:808, serviceId:'radarr'};
+  const pending = {id:'held', createdAt:at, title:item.title, service:'Movies', requestedBy:'user',
+    requestItem:item, status:'pending_approval'};
+  const admission = {id:'prior', state:'reserved', userId:'user', operationId:'owner-approval:held',
+    requestId:'held', identities:['movie:808'], cost:1, reservedAt:at,
+    metadata:{service:'radarr', tmdbId:808, ownerOverride:true}};
+  fs.writeFileSync(path.join(f.root, 'requests.json'), JSON.stringify([pending]));
+  fs.writeFileSync(path.join(f.root, 'request-quotas.json'), JSON.stringify({
+    version:1, trackingStartedAt:at, admissions:[admission], grants:[], allowanceRequests:[]
+  }));
+  await f.restart('SIGKILL');
+  const approval = await f.post('/api/admin/requests/held/approve');
+  assert.equal((await approval.json()).accepted, true);
+  assert.deepEqual(f.history().map(row => [row.id,row.status]), [['held','accepted']]);
+  assert.deepEqual(f.ledger().admissions.map(row => row.state), ['released','accepted']);
+  assert.equal((await f.post('/api/admin/requests/held/approve')).status, 404);
+  assert.deepEqual(f.writes, [['POST','/api/v3/movie']]);
+});
+
+test('a killed movie submission reconciles to its reserved request ID without a second POST', async t => {
+  const movie = {tmdbId:909, title:'Interrupted Movie', year:2025};
+  const started = Promise.withResolvers();
+  let created = false;
+  const f = await recoveryFixture(t, (route, method, send) => {
+    if (route === '/api/v3/movie/lookup') return send([movie]);
+    if (route === '/api/v3/movie') {
+      if (method === 'POST') {
+        created = true;
+        started.resolve();
+        return;
+      }
+      return send(created ? [{...movie, id:150}] : []);
+    }
+    send([]);
+  });
+  const search = await f.get('/api/search?q=Interrupted%20Movie');
+  const pending = f.post('/api/requests', {mediaRef:search.results[0].mediaRef, idempotencyKey:'interrupted'}).catch(() => null);
+  await Promise.race([started.promise, pending.then(() => assert.fail('submission never reached Radarr'))]);
+  const [before] = f.ledger().admissions;
+  assert.equal(before.state, 'dispatching');
+  await f.restart('SIGKILL');
+  assert.equal(await pending, null);
+  assert.ok(before.requestId);
+  assert.equal(f.ledger().admissions[0].state, 'uncertain');
+  for (let i = 0; i < 2; i++) {
+    const recovery = await f.post('/api/admin/quota/admissions/' + before.id + '/reconcile');
+    assert.equal((await recovery.json()).state, 'accepted');
+    assert.deepEqual(f.history().map(row => row.id), [before.requestId]);
+    assert.equal(f.history()[0].arrId, 150);
+    await f.restart();
+  }
+  assert.deepEqual(f.writes, [['POST','/api/v3/movie']]);
+});
+
+for (const fault of ['unavailable', 'count changed']) {
+  test('new Sonarr series remains visible for review after episode lookup ' + fault, async t => {
+    const show = {title:'Finite Show', tvdbId:808, seasons:[{seasonNumber:1, statistics:{totalEpisodeCount:2}}]};
+    let created = false;
+    const f = await recoveryFixture(t, (route, method, send) => {
+      if (route === '/api/v3/series/lookup') return send([show]);
+      if (route === '/api/v3/series') {
+        if (method === 'POST') {
+          created = true;
+          return send({...show, id:20}, 201);
+        }
+        return send(created ? [{...show, id:20}] : []);
+      }
+      if (route === '/api/v3/episode') return fault === 'unavailable'
+        ? send({}, 503) : send([{id:10, seasonNumber:1, monitored:false}]);
+      send([]);
+    });
+    const search = await f.get('/api/search?q=Finite%20Show%20season%201');
+    const submission = {mediaRef:search.results[0].mediaRef, idempotencyKey:'new-show'};
+    const response = await f.post('/api/requests', submission);
+    assert.ok(response.status >= 400, await response.text());
+    assert.equal(created, true);
+    await f.restart();
+    const [admission] = (await f.get('/api/admin/quota/admissions')).admissions;
+    assert.equal(admission?.state, 'uncertain');
+    assert.equal(admission.metadata.arrId, 20);
+    assert.equal(f.history()[0].arrId, 20);
+    assert.equal(f.history()[0].reconciliationRequired, true);
+    const retry = await f.get('/api/search?q=Finite%20Show%20season%201');
+    const replay = await f.post('/api/requests', {mediaRef:retry.results[0].mediaRef, idempotencyKey:'new-attempt'});
+    assert.equal((await replay.json()).reconciliationRequired, true);
+    const reconcile = () => f.post('/api/admin/quota/admissions/' + admission.id + '/reconcile');
+    const expected = fault === 'unavailable' ? 'uncertain' : 'released';
+    assert.equal((await (await reconcile()).json()).state, expected);
+    assert.equal((await (await reconcile()).json()).state, expected);
+    assert.equal(f.history()[0].reconciliationRequired, expected !== 'released');
+    assert.deepEqual(f.writes, [['POST','/api/v3/series']]);
+  });
+}
 
 test('ordinary season requests monitor and search missing monitored and unmonitored episodes without active downloads', async t => {
   const sonarrPort=await unusedPort(),calls=[];let libraryReads=0;
